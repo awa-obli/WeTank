@@ -319,7 +319,7 @@ test('团队对抗对四个模式都关闭友伤', () => {
 test('占点团队：同队多人合力推进，敌我同圈冻结，换队后按 5 秒清退', () => {
   const { room } = makeRoom(4, 'capture');
   try {
-    const [a, b, c] = [...room.players.values()]; // a/c 红，b 蓝
+    const [a, b, c, d] = [...room.players.values()]; // a/c 红，b/d 蓝
     room.point = {
       id: 1000,
       x: 400,
@@ -335,6 +335,9 @@ test('占点团队：同队多人合力推进，敌我同圈冻结，换队后�
     a.x = 390; a.y = 300;
     c.x = 410; c.y = 300;
     b.x = 10; b.y = 10;
+    // 第 4 名玩家是蓝队；他的出生点是随机的，可能正好落在手动设置的据点圈里，
+    // 那样会误判成"敌我同圈争夺"。这里显式挪远，保证测试不依赖随机出生点。
+    d.x = 700; d.y = 500;
     room.tick();
     assert.equal(room.point.ownerTeam, 'red');
     assert.equal(room.point.ownerColor, TEAMS.red.color);

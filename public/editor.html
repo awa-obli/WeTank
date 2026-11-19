@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>地图编辑器 · 坦克动荡</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="editor.css" />
+</head>
+<body class="editor-body">
+
+<header class="ed-topbar">
+  <div class="ed-brand">
+    <span class="ed-brand-icon" aria-hidden="true">▧</span>
+    <div class="ed-brand-text">
+      <strong>地图编辑器</strong>
+      <span>坦克动荡</span>
+    </div>
+  </div>
+
+  <label class="ed-name-field">
+    <span>地图名</span>
+    <input id="ed-name" maxlength="40" placeholder="最多 40 个字" autocomplete="off" spellcheck="false" />
+  </label>
+
+  <div class="ed-top-actions">
+    <button id="ed-undo" class="ed-icon-btn" type="button" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button>
+    <button id="ed-redo" class="ed-icon-btn" type="button" title="重做（Ctrl+Shift+Z）" aria-label="重做">↷</button>
+    <span class="ed-top-sep" aria-hidden="true"></span>
+    <button id="ed-import" class="ed-btn" type="button">导入</button>
+    <button id="ed-export" class="ed-btn ed-btn-primary" type="button">导出</button>
+    <button id="ed-help" class="ed-icon-btn ed-help-btn" type="button" title="快捷键（?）" aria-label="快捷键帮助">?</button>
+  </div>
+</header>
+
+<main class="ed-main">
+  <!-- 左列：工具 / 吸附 / 尺寸 / 预览 -->
+  <aside class="ed-left" aria-label="编辑工具">
+    <section class="ed-panel">
+      <h2 class="ed-panel-title">工具</h2>
+      <div class="ed-tool-grid" role="group" aria-label="编辑工具">
+        <button class="ed-tool active" type="button" data-tool="select" title="选择 / 移动 / 缩放（V）">
+          <span class="ed-tool-key">V</span><span class="ed-tool-name">选择</span>
+        </button>
+        <button class="ed-tool" type="button" data-tool="rect" title="实心矩形（R）">
+          <span class="ed-tool-key">R</span><span class="ed-tool-name">矩形</span>
+        </button>
+        <button class="ed-tool" type="button" data-tool="wall" title="任意方向墙段（W）">
+          <span class="ed-tool-key">W</span><span class="ed-tool-name">墙段</span>
+        </button>
+        <button class="ed-tool" type="button" data-tool="eraser" title="橡皮：点击删除（E）">
+          <span class="ed-tool-key">E</span><span class="ed-tool-name">橡皮</span>
+        </button>
+        <button class="ed-tool" type="button" data-tool="pan" title="抓手：拖拽平移（H / 空格）">
+          <span class="ed-tool-key">H</span><span class="ed-tool-name">抓手</span>
+        </button>
+      </div>
+      <label id="ed-thickness-field" class="ed-field ed-thickness-field hidden">
+        <span>墙段粗细（px）</span>
+        <input id="ed-thickness" type="number" min="2" max="80" step="1" value="10" autocomplete="off" />
+      </label>
+    </section>
+
+    <section class="ed-panel">
+      <h2 class="ed-panel-title">吸附</h2>
+      <label class="ed-field">
+        <span>网格</span>
+        <select id="ed-grid"></select>
+      </label>
+      <label class="ed-field">
+        <span>角度</span>
+        <select id="ed-angle-snap"></select>
+      </label>
+    </section>
+
+    <section class="ed-panel">
+      <h2 class="ed-panel-title">地图尺寸</h2>
+      <div class="ed-size-row">
+        <label class="ed-field"><span>列</span><select id="ed-cols"></select></label>
+        <label class="ed-field"><span>行</span><select id="ed-rows"></select></label>
+      </div>
+      <div class="ed-preset-row">
+        <button class="ed-chip" type="button" data-preset="small">9×6</button>
+        <button class="ed-chip" type="button" data-preset="medium">12×8</button>
+        <button class="ed-chip" type="button" data-preset="large">15×10</button>
+      </div>
+    </section>
+
+    <section class="ed-panel">
+      <h2 class="ed-panel-title">预览</h2>
+      <label class="ed-check">
+        <input id="ed-toggle-reach" type="checkbox" />
+        <span>可达区域 / 出生点</span>
+      </label>
+      <label class="ed-check">
+        <input id="ed-toggle-tank" type="checkbox" />
+        <span>坦克尺寸参考</span>
+      </label>
+      <label class="ed-check">
+        <input id="ed-toggle-game" type="checkbox" />
+        <span>游戏配色</span>
+      </label>
+    </section>
+
+    <button id="ed-clear" class="ed-text-btn danger ed-clear-btn" type="button">清空地图</button>
+  </aside>
+
+  <!-- 中间：画布 -->
+  <div id="ed-stage" class="ed-stage">
+    <canvas id="ed-canvas" aria-label="地图画布"></canvas>
+
+    <div id="ed-empty-hint" class="ed-empty-hint">
+      <strong>从一面墙开始</strong>
+      <span>拖拽画矩形（R）或任意方向墙段（W）</span>
+    </div>
+
+    <div class="ed-stage-top">
+      <div id="ed-legend" class="ed-legend hidden">
+        <span><i class="ed-swatch reach"></i>可到达</span>
+        <span><i class="ed-swatch closed"></i>封闭区域</span>
+        <span><i class="ed-swatch cell"></i>可用出生格</span>
+      </div>
+      <div id="ed-coords" class="ed-coords">x — · y —</div>
+    </div>
+
+    <div class="ed-zoom">
+      <button id="ed-zoom-out" type="button" aria-label="缩小">−</button>
+      <span id="ed-zoom-label" class="ed-zoom-label">100%</span>
+      <button id="ed-zoom-in" type="button" aria-label="放大">＋</button>
+      <button id="ed-fit" class="ed-fit-btn" type="button">适应</button>
+    </div>
+  </div>
+
+  <!-- 右列：检查 / 属性 / 校验 -->
+  <aside class="ed-right" aria-label="属性与检查">
+    <section class="ed-panel ed-panel-tight">
+      <h2 class="ed-panel-title">检查</h2>
+      <div class="ed-stat-grid">
+        <div class="ed-stat">
+          <span id="ed-stat-spots" class="ed-stat-value">—</span>
+          <span class="ed-stat-label">可用出生点</span>
+        </div>
+        <div class="ed-stat">
+          <span id="ed-stat-cells" class="ed-stat-value">—</span>
+          <span class="ed-stat-label">格心可用</span>
+        </div>
+        <div class="ed-stat">
+          <span id="ed-stat-regions" class="ed-stat-value">—</span>
+          <span class="ed-stat-label">封闭区域</span>
+        </div>
+        <div class="ed-stat">
+          <span id="ed-stat-walls" class="ed-stat-value">0</span>
+          <span class="ed-stat-label">墙体</span>
+        </div>
+      </div>
+      <div id="ed-spawn-status" class="ed-spawn-status">等待计算…</div>
+      <p id="ed-stat-size" class="ed-hint">12×8 格 · 960×640 px</p>
+      <p id="ed-stat-step" class="ed-hint">采样网格：10px</p>
+    </section>
+
+    <section id="ed-inspector" class="ed-panel ed-panel-tight hidden">
+      <h2 class="ed-panel-title">墙体属性</h2>
+      <div class="ed-prop-grid">
+        <label class="ed-field"><span>中心 X</span><input id="ed-cx" type="number" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field"><span>中心 Y</span><input id="ed-cy" type="number" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field"><span>宽（px）</span><input id="ed-w" type="number" min="1" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field"><span>高（px）</span><input id="ed-h" type="number" min="1" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field ed-span-2"><span>角度（度）</span><input id="ed-angle" type="number" step="1" autocomplete="off" /></label>
+      </div>
+      <div class="ed-prop-actions">
+        <button id="ed-duplicate" class="ed-btn" type="button">复制</button>
+        <button id="ed-reset-angle" class="ed-btn" type="button">摆正</button>
+        <button id="ed-delete" class="ed-btn ed-btn-danger" type="button">删除</button>
+      </div>
+    </section>
+
+    <section id="ed-hint-panel" class="ed-panel ed-panel-tight">
+      <h2 class="ed-panel-title">提示</h2>
+      <p class="ed-hint">选择工具下点击墙体可移动；拖手柄缩放，拖圆点旋转。</p>
+    </section>
+
+    <section class="ed-panel ed-panel-tight">
+      <h2 class="ed-panel-title">校验</h2>
+      <div id="ed-errors" class="ed-issue-list"></div>
+      <div id="ed-warnings" class="ed-issue-list"></div>
+      <p id="ed-valid-note" class="ed-hint"></p>
+    </section>
+
+    <div id="ed-save-status" class="ed-save-status">草稿会自动保存在本机浏览器</div>
+  </aside>
+</main>
+
+<!-- ============ 导出 ============ -->
+<div id="ed-modal-export" class="ed-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ed-export-title">
+  <div class="ed-modal-card">
+    <h2 id="ed-export-title">导出地图 JSON</h2>
+    <p class="ed-modal-hint">保存到 <code>data/maps/</code> 并重启服务器，地图会自动出现在大厅的「地图选择 → 自定义地图」里。</p>
+    <textarea id="ed-export-text" class="ed-json" readonly spellcheck="false"></textarea>
+    <div class="ed-modal-actions">
+      <button class="ed-btn" type="button" data-close>关闭</button>
+      <button id="ed-export-copy" class="ed-btn" type="button">复制</button>
+      <button id="ed-export-download" class="ed-btn ed-btn-primary" type="button">下载 JSON</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 导入 ============ -->
+<div id="ed-modal-import" class="ed-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ed-import-title">
+  <div class="ed-modal-card">
+    <h2 id="ed-import-title">导入地图 JSON</h2>
+    <p class="ed-modal-hint">粘贴 JSON，或选择一个 <code>.json</code> 文件；也可以直接把文件拖到画布上。</p>
+    <input id="ed-import-file" class="ed-file" type="file" accept=".json,application/json" />
+    <textarea id="ed-import-text" class="ed-json" placeholder='{ "format": "tank-map", "version": 1, ... }' spellcheck="false"></textarea>
+    <p id="ed-import-error" class="ed-modal-error"></p>
+    <div class="ed-modal-actions">
+      <button class="ed-btn" type="button" data-close>取消</button>
+      <button id="ed-import-confirm" class="ed-btn ed-btn-primary" type="button">导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 帮助 ============ -->
+<div id="ed-modal-help" class="ed-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ed-help-title">
+  <div class="ed-modal-card ed-modal-wide">
+    <h2 id="ed-help-title">快捷键</h2>
+    <div class="ed-shortcut-grid">
+      <span><kbd>V</kbd> 选择</span><span><kbd>R</kbd> 实心矩形</span>
+      <span><kbd>W</kbd> 墙段</span><span><kbd>E</kbd> 橡皮</span>
+      <span><kbd>H</kbd> 抓手</span><span><kbd>空格</kbd> + 拖拽 平移</span>
+      <span><kbd>滚轮</kbd> 缩放</span><span><kbd>F</kbd> 适应窗口</span>
+      <span><kbd>Alt</kbd> 临时关闭吸附</span><span><kbd>Shift</kbd> 方向键 / 旋转大步</span>
+      <span><kbd>Ctrl+Z</kbd> 撤销</span><span><kbd>Ctrl+Shift+Z</kbd> 重做</span>
+      <span><kbd>Ctrl+D</kbd> 复制</span><span><kbd>Delete</kbd> 删除</span>
+      <span><kbd>方向键</kbd> 微移 1px</span><span><kbd>[</kbd> <kbd>]</kbd> 旋转</span>
+      <span><kbd>0</kbd> 角度归零</span><span><kbd>Ctrl+S</kbd> 导出</span>
+      <span><kbd>?</kbd> 本帮助</span><span><kbd>Esc</kbd> 取消 / 关闭</span>
+    </div>
+    <div class="ed-modal-actions">
+      <button class="ed-btn ed-btn-primary" type="button" data-close>知道了</button>
+    </div>
+  </div>
+</div>
+
+<div id="ed-toast" class="ed-toast hidden" role="status" aria-live="polite"></div>
+
+<script src="map-core.js"></script>
+<script src="editor-core.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

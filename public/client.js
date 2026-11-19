@@ -45,7 +45,13 @@
   const lobbyCodeEl = document.getElementById('lobby-code');
   const lobbyPlayersEl = document.getElementById('lobby-players');
   const mapPickerEl = document.getElementById('map-picker');
+  const mapSourcePickerEl = document.getElementById('map-source-picker');
   const mapTypePickerEl = document.getElementById('map-type-picker');
+  const mapTypeGroupEl = document.getElementById('map-type-group');
+  const mapSizeGroupEl = document.getElementById('map-size-group');
+  const customMapGroupEl = document.getElementById('custom-map-group');
+  const customMapPickerEl = document.getElementById('custom-map-picker');
+  const customMapEmptyEl = document.getElementById('custom-map-empty');
   const hpInputEl = document.getElementById('hp-input');
   const btnHpMinus = document.getElementById('btn-hp-minus');
   const btnHpPlus = document.getElementById('btn-hp-plus');
@@ -125,7 +131,13 @@
   };
   let controlMode = 'joystick';
   let mapSize = 'medium'; // 房间级设置，以服务端广播为准；只有房主能改（不进入房间列表）
-  let mapType = 'maze'; // 房间级设置：maze/open/symmetric/scatter/random，以服务端广播为准
+  let mapType = 'maze'; // 房间级设置：maze/open/symmetric/scatter，以服务端广播为准
+  // 地图来源：generated=按类型/大小生成，custom=使用 data/maps 里的地图。
+  // 服务端权威；切到 custom 时即使没有地图也保留来源，由下面的空列表提示说明。
+  let mapSource = 'generated';
+  // 大厅「地图列表」区块：当前实际选中的地图摘要 { key, name, cols, rows }，未选中为 null。
+  let customMapInfo = null;
+  let customMaps = []; // 服务端从 data/maps 自动加载的可用地图列表
   let maxHp = 5; // 房间级设置：每回合初始血量，以服务端广播为准；只有房主能改
   let mode = 'brawl'; // 房间级设置：brawl=大乱斗 / collect=收集 / capture=占点 / classic=经典
   let teamMode = false; // 房间级开关：对所有模式生效，开启后红蓝分队、胜负按队伍统计
@@ -190,7 +202,11 @@
     { key: 'open', name: '空旷', desc: '无内墙' },
     { key: 'symmetric', name: '对称', desc: '中心堡垒' },
     { key: 'scatter', name: '散块', desc: '随机短墙' },
-    { key: 'random', name: '随机', desc: '每回合抽一种' },
+  ];
+  // 地图来源：自动生成走地图类型/大小，自定义地图使用 data/maps 里的文件。
+  const MAP_SOURCE_OPTIONS = [
+    { key: 'generated', name: '自动生成', desc: '按类型与大小生成' },
+    { key: 'custom', name: '自定义地图', desc: '使用地图文件' },
   ];
   // 与服务端 MODES 一一对应。大乱斗是默认模式；团队对抗是独立的房间开关，不是模式。
   const MODE_OPTIONS = [
@@ -202,6 +218,19 @@
   function modeName(key) {
     const found = MODE_OPTIONS.find((m) => m.key === key);
     return found ? found.name : '大乱斗模式';
+  }
+  function mapTypeName(key) {
+    const found = MAP_TYPE_OPTIONS.find((m) => m.key === key);
+    return found ? found.name : '迷宫';
+  }
+  function mapSizeName(key) {
+    const found = MAP_OPTIONS.find((m) => m.key === key);
+    return found ? found.name : '中';
+  }
+  // 房间列表的地图标签：自定义图显示地图名，自动生成显示「类型 · 大小」。
+  function roomMapLabel(room) {
+    if (room.mapSource === 'custom' && room.customMap) return room.customMap.name;
+    return `${mapTypeName(room.mapType)} · ${mapSizeName(room.mapSize)}`;
   }
 
   // 与服务端 TEAMS 一一对应。服务端只下发队伍 key，名称/颜色在客户端统一映射，
@@ -513,6 +542,9 @@
         matchIntroPending = !spectating;
         mapType = msg.mapType || 'maze';
         mapSize = msg.mapSize || 'medium';
+        mapSource = msg.mapSource === 'custom' ? 'custom' : 'generated';
+        customMapInfo = msg.customMap || null;
+        customMaps = Array.isArray(msg.customMaps) ? msg.customMaps : [];
         maxHp = msg.maxHp || 5;
         syncModeSettings(msg);
         syncMyTeam();
@@ -556,6 +588,8 @@
         }
         mapType = msg.mapType || mapType;
         mapSize = msg.mapSize || mapSize;
+        mapSource = msg.mapSource === 'custom' ? 'custom' : 'generated';
+        customMapInfo = msg.customMap || null;
         maxHp = msg.maxHp || maxHp;
         syncModeSettings(msg);
         syncMyTeam();
@@ -578,13 +612,16 @@
         worldW = msg.worldW;
         worldH = msg.worldH;
         mapType = msg.mapType || mapType;
+        mapSource = msg.mapSource === 'custom' ? 'custom' : 'generated';
+        customMapInfo = msg.customMap || null;
         maxHp = msg.maxHp || maxHp;
         syncModeSettings(msg);
         spawnAnimTime = msg.spawnMaterialize || spawnAnimTime; // 重生动画总时长，与服务端保持一致
-        // 画布按世界尺寸调整（CSS 负责等比缩放到容器），这样不同档位的地图
-        // 都能用同一套世界坐标绘制，不需要额外换算缩放比。
-        canvas.width = worldW;
-        canvas.height = worldH;
+        // 画布固定按 3:2 渲染（TankCamera.RENDER_W×RENDER_H），不再跟随地图尺寸：
+        // 自定义正方形/超宽地图只改变世界内容，游戏窗口的比例始终不变。
+        // 世界坐标仍用 worldW/worldH，相机变换负责把世界映射到这块固定画布。
+        canvas.width = TankCamera.RENDER_W;
+        canvas.height = TankCamera.RENDER_H;
         players = msg.players || [];
         spectators = msg.spectators || [];
         // 观战快照会显式带 spectating；下一回合的普通 game_start 则通过"自己是否在 players 里"判断。
@@ -934,8 +971,8 @@
   }
 
   // ---------- 房间列表渲染 ----------
-  // 列表只展示选房间需要的信息：房间名、房间码、人数、状态、房主，以及开局后的游戏模式。
-  // 地图/血量等房间内设置不在这里展示，也不通过 room_list 同步。
+  // 列表只展示选房间需要的信息：房间名、房间码、人数、状态、房主，
+  // 以及开局后的游戏模式和本局地图标签；等待中的房间不展示地图设置。
   function roomStatus(room) {
     if (room.playerCount >= room.maxPlayers) return { label: '已满', cls: 'full' };
     if (room.state !== 'lobby') return { label: '游戏中', cls: 'playing' };
@@ -1017,12 +1054,21 @@
         meta.appendChild(host);
       }
 
-      // 模式徽章：列表只突出"这个房间打什么模式"，团队对抗开启时追加队伍标记。
+      // 模式与地图徽章：列表只突出"这个房间打什么模式、用什么地图"，
+      // 两者都只在开局后显示；等待中的房间还没锁定本局地图。
       if (room.state !== 'lobby') {
         const roomMode = document.createElement('span');
         roomMode.className = 'room-mode';
         roomMode.textContent = `${modeName(room.mode)}${room.teamMode ? ' · 团队' : ''}${room.darkMode ? ' · 暗黑' : ''}`;
         meta.appendChild(roomMode);
+
+        const roomMap = document.createElement('span');
+        roomMap.className = 'room-map';
+        roomMap.textContent = `地图 ${roomMapLabel(room)}`;
+        roomMap.title = room.mapSource === 'custom' && room.customMap
+          ? `自定义地图：${room.customMap.name}`
+          : `地图类型：${mapTypeName(room.mapType)}，大小：${mapSizeName(room.mapSize)}`;
+        meta.appendChild(roomMap);
       }
 
       main.appendChild(top);
@@ -1051,6 +1097,9 @@
     spectating = false;
     teamMode = false;
     darkMode = false;
+    mapSource = 'generated';
+    customMapInfo = null;
+    customMaps = [];
     resetTeamStats();
     myTeam = null;
     roomList = [];
@@ -1176,7 +1225,11 @@
     const amHost = myId === hostId;
     const counts = teamCountsFromPlayers();
     if (amHost) {
-      if (players.length < 2) {
+      if (mapSource === 'custom' && customMaps.length === 0) {
+        // 来源选了自定义但一张图都没有：先别让房主白点一次开始。
+        btnStart.disabled = true;
+        btnStart.textContent = '还没有自定义地图';
+      } else if (players.length < 2) {
         btnStart.disabled = true;
         btnStart.textContent = '等待玩家加入…';
       } else if (isTeamMode() && (counts.red === 0 || counts.blue === 0)) {
@@ -1196,7 +1249,9 @@
     renderModePicker();
     renderTeamModeSetting();
     renderDarkModeSetting();
+    renderMapSourcePicker();
     renderMapTypePicker();
+    renderCustomMapPicker();
     renderMapPicker();
     renderHpSetting();
     renderKillTargetSetting();
@@ -1222,10 +1277,54 @@
     btnDarkMode.setAttribute('aria-checked', isDarkMode() ? 'true' : 'false');
   }
 
+  // 大厅右侧的地图来源选择：自动生成（按类型/大小）或自定义地图。
+  // 和地图类型/大小一样只做只读渲染，点击后等服务端 room_update 回来再改高亮。
+  function renderMapSourcePicker() {
+    if (!mapSourcePickerEl) return;
+    const amHost = myId === hostId;
+    mapSourcePickerEl.innerHTML = '';
+    MAP_SOURCE_OPTIONS.forEach((opt) => {
+      const isActive = opt.key === mapSource;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'map-type-option' + (isActive ? ' active' : '');
+      btn.dataset.mapSource = opt.key;
+      btn.disabled = !amHost;
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+
+      const name = document.createElement('span');
+      name.className = 'map-type-option-name';
+      name.textContent = opt.name;
+
+      const desc = document.createElement('span');
+      desc.className = 'map-type-option-desc';
+      desc.textContent = opt.desc;
+
+      btn.appendChild(name);
+      btn.appendChild(desc);
+      btn.addEventListener('click', () => {
+        if (myId !== hostId || mapSource === opt.key) return;
+        send({ type: 'set_map_source', source: opt.key });
+      });
+      mapSourcePickerEl.appendChild(btn);
+    });
+    syncMapSourcePanels();
+  }
+
+  // 来源决定下面显示哪一组：自动生成显示类型/大小，自定义显示地图列表。
+  function syncMapSourcePanels() {
+    const custom = mapSource === 'custom';
+    if (mapTypeGroupEl) mapTypeGroupEl.classList.toggle('hidden', custom);
+    if (mapSizeGroupEl) mapSizeGroupEl.classList.toggle('hidden', custom);
+    if (customMapGroupEl) customMapGroupEl.classList.toggle('hidden', !custom);
+  }
+
   // 大厅右侧的地图类型选择：房主可点，其他玩家只能看到当前类型（按钮禁用，保持只读）。
+  // 来源为自定义地图时整组隐藏，按钮也统一置灰，避免误以为还能改生成参数。
   // 和地图大小一样不做本地乐观更新，点击后等服务端 room_update 回来再改高亮。
   function renderMapTypePicker() {
     const amHost = myId === hostId;
+    const locked = mapSource === 'custom';
     mapTypePickerEl.innerHTML = '';
     MAP_TYPE_OPTIONS.forEach((opt) => {
       const isActive = opt.key === mapType;
@@ -1233,7 +1332,7 @@
       btn.type = 'button';
       btn.className = 'map-type-option' + (isActive ? ' active' : '');
       btn.dataset.mapType = opt.key;
-      btn.disabled = !amHost;
+      btn.disabled = !amHost || locked;
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
 
       const name = document.createElement('span');
@@ -1254,11 +1353,51 @@
     });
   }
 
+  // 大厅右侧的「地图列表」区块：选项来自服务端启动时自动加载的 data/maps/*.json。
+  // 没有地图时不隐藏整个区块：保留「自定义地图」来源的选中态并显示空列表提示。
+  function renderCustomMapPicker() {
+    if (!customMapPickerEl) return;
+    const amHost = myId === hostId;
+    customMapPickerEl.innerHTML = '';
+    const activeKey = customMapInfo ? customMapInfo.key : '';
+
+    customMaps.forEach((map) => {
+      const isActive = map.key === activeKey;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'map-option' + (isActive ? ' active' : '');
+      btn.dataset.customMap = map.key;
+      btn.disabled = !amHost;
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+
+      const name = document.createElement('span');
+      name.className = 'map-option-name';
+      name.textContent = map.name;
+
+      const dims = document.createElement('span');
+      dims.className = 'map-option-dims';
+      dims.textContent = `${map.cols}×${map.rows}`;
+
+      btn.appendChild(name);
+      btn.appendChild(dims);
+      btn.addEventListener('click', () => {
+        if (myId !== hostId || activeKey === map.key) return;
+        send({ type: 'set_custom_map', customMap: map.key });
+      });
+      customMapPickerEl.appendChild(btn);
+    });
+
+    if (customMapEmptyEl) {
+      customMapEmptyEl.classList.toggle('hidden', customMaps.length > 0);
+    }
+  }
+
   // 大厅右侧的地图大小选择：房主可点，其他玩家只能看到当前档位（按钮禁用，保持只读）。
   // 不做本地乐观更新——点击后等服务端 room_update 回来再改高亮，
   // 这样房主改档位时所有人的显示始终来自同一份权威状态。
   function renderMapPicker() {
     const amHost = myId === hostId;
+    const locked = mapSource === 'custom';
     mapPickerEl.innerHTML = '';
     MAP_OPTIONS.forEach((opt) => {
       const isActive = opt.key === mapSize;
@@ -1266,7 +1405,7 @@
       btn.type = 'button';
       btn.className = 'map-option' + (isActive ? ' active' : '');
       btn.dataset.size = opt.key;
-      btn.disabled = !amHost;
+      btn.disabled = !amHost || locked;
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
 
       const name = document.createElement('span');
@@ -1763,26 +1902,25 @@
   }
 
   // ---------- Canvas 绘制 ----------
+  // 墙体统一按服务端下发的 rects 画：每面墙都是"中心 + 半宽高 + 角度"，
+  // 旋转矩形在 ctx 里先 translate 再 rotate 即可。外边界矩形带 border 标记，
+  // 这里跳过它们，继续用原来的 strokeRect 画边框，默认地图视觉完全不变。
   function drawMaze() {
     if (!maze) return;
-    const { wallsV, wallsH, cell, cols, rows, wallThick } = maze;
+    const rects = Array.isArray(maze.rects) ? maze.rects : [];
     ctx.fillStyle = '#06110F';
 
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols - 1; c++) {
-        if (wallsV[r][c]) {
-          ctx.fillRect((c + 1) * cell - wallThick / 2, r * cell - wallThick / 2, wallThick, cell + wallThick);
-        }
-      }
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i];
+      if (!rect || rect.border || !(rect.hw > 0) || !(rect.hh > 0)) continue;
+      const angle = Number.isFinite(rect.angle) ? rect.angle : 0;
+      ctx.save();
+      ctx.translate(rect.cx, rect.cy);
+      if (angle) ctx.rotate(angle);
+      ctx.fillRect(-rect.hw, -rect.hh, rect.hw * 2, rect.hh * 2);
+      ctx.restore();
     }
-    for (let r = 0; r < rows - 1; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (wallsH[r][c]) {
-          ctx.fillRect(c * cell - wallThick / 2, (r + 1) * cell - wallThick / 2, cell + wallThick, wallThick);
-        }
-      }
-    }
-    // 边框
+    // 外边框仍用原来的 strokeRect 画，和默认地图保持完全一致的视觉。
     ctx.strokeStyle = '#06110F';
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, worldW - 8, worldH - 8);
@@ -1871,8 +2009,8 @@
     const gap = total >= 10 ? 1 : 2;
     const barW = Math.min(HP_BAR_WIDTH_MAX, total * 8);
     const segW = (barW - (total - 1) * gap) / total;
-    const x0 = clampNum(t.x - barW / 2, LABEL_PAD, canvas.width - barW - LABEL_PAD);
-    const y = clampNum(barY, 2, canvas.height - 9);
+    const x0 = clampNum(t.x - barW / 2, LABEL_PAD, worldW - barW - LABEL_PAD);
+    const y = clampNum(barY, 2, worldH - 9);
     const color = hpColor(hp / total);
 
     ctx.save();
@@ -1905,8 +2043,8 @@
     drawHpBar(t, belowLabel ? t.y + 20 : t.y - 22);
 
     const textWidth = ctx.measureText(t.name).width;
-    const labelX = clampNum(t.x, textWidth / 2 + LABEL_PAD, canvas.width - textWidth / 2 - LABEL_PAD);
-    const labelY = clampNum(belowLabel ? t.y + 40 : t.y - 29, LABEL_TOP_PAD, canvas.height - LABEL_PAD);
+    const labelX = clampNum(t.x, textWidth / 2 + LABEL_PAD, worldW - textWidth / 2 - LABEL_PAD);
+    const labelY = clampNum(belowLabel ? t.y + 40 : t.y - 29, LABEL_TOP_PAD, worldH - LABEL_PAD);
     ctx.fillText(t.name, labelX, labelY);
     ctx.restore();
   }
@@ -2078,11 +2216,11 @@
     const badgeW = contentW + AMMO_BADGE_PAD_X * 2;
 
     let bx = self.x + TANK_RADIUS + 12;
-    if (bx + badgeW > canvas.width - LABEL_PAD) {
+    if (bx + badgeW > worldW - LABEL_PAD) {
       bx = self.x - TANK_RADIUS - 12 - badgeW;
     }
-    bx = clampNum(bx, LABEL_PAD, canvas.width - badgeW - LABEL_PAD);
-    const by = clampNum(self.y - AMMO_BADGE_H / 2, LABEL_PAD, canvas.height - AMMO_BADGE_H - LABEL_PAD);
+    bx = clampNum(bx, LABEL_PAD, worldW - badgeW - LABEL_PAD);
+    const by = clampNum(self.y - AMMO_BADGE_H / 2, LABEL_PAD, worldH - AMMO_BADGE_H - LABEL_PAD);
 
     ctx.save();
     if (self.invisible) ctx.globalAlpha *= SELF_INVISIBLE_ALPHA; // 自己隐身时角标跟着半透明
@@ -2520,15 +2658,12 @@
   }
 
   // ---------- 暗黑模式：视野遮罩 ----------
-  // 视野形状 = 面朝 90° 扇形（最远 320px）+ 近身 60px 小圈，先把理想形状的每条边缘
-  // 向外羽化（边界外 12px 内渐入），再用每堵墙的阴影多边形把墙后硬切成全黑。
-  // 这样扇形/近身圈在撞到墙之前一直保持羽化，墙后是硬边；墙体自身不会被羽化。
+  // 视野形状 = 面朝 90° 扇形 + 近身小圈，直接按理想形状挖出硬边视野，
+  // 再用每堵墙的阴影多边形把墙后整块涂黑；视野边界保持硬边，不做渐变。
   // 观战者不受影响（看全图），自己阵亡时画面全黑、复活后恢复。
   const DARK_FOV = (90 * Math.PI) / 180;
   const DARK_RANGE = 250;
   const DARK_NEAR_RADIUS = 60;
-  const DARK_FEATHER = 16;       // 向外羽化的距离（px）
-  const DARK_FEATHER_STEPS = 20; // 羽化分层数：每层一次多边形填充，越多越平滑
 
   // 离屏遮罩与主画布等大：先填满纯黑，再用 destination-out 挖出可见区域。
   function ensureDarkMask() {
@@ -2563,7 +2698,7 @@
       range: DARK_RANGE,
       nearRadius: DARK_NEAR_RADIUS,
     });
-    const shadowLength = DARK_RANGE + DARK_FEATHER + 8;
+    const shadowLength = DARK_RANGE + 8;
     const rects = (maze && Array.isArray(maze.rects)) ? maze.rects : [];
     return {
       ideal,
@@ -2571,7 +2706,7 @@
     };
   }
 
-  function drawDarkness() {
+  function drawDarkness(camera) {
     if (!isDarkMode() || spectating) return;
     const self = tanks.find((t) => t.id === myId);
     const mask = ensureDarkMask();
@@ -2590,25 +2725,23 @@
     if (self && self.alive) {
       const { ideal, shadows } = buildVisionGeometry(self);
 
-      // 1) 理想视野形状（扇形 + 近身圈，不含墙体遮挡），整圈向外羽化。
+      // 黑幕先在屏幕坐标铺满整块固定 3:2 画布，再套用和主画面相同的相机变换，
+      // 用世界坐标的视野多边形挖洞。这样画布不再等于世界尺寸后，
+      // 视野边界、墙体阴影和地图外留边仍然与主画面完全对齐。
+      const scale = camera && Number.isFinite(camera.scale) ? camera.scale : 1;
+      const tx = camera && Number.isFinite(camera.tx) ? camera.tx : 0;
+      const ty = camera && Number.isFinite(camera.ty) ? camera.ty : 0;
+      mask.setTransform(scale, 0, 0, scale, tx, ty);
+
+      // 1) 理想视野形状（扇形 + 近身圈，不含墙体遮挡）：直接挖出硬边视野。
       if (ideal.length >= 3) {
         mask.globalCompositeOperation = 'destination-out';
-        const rings = TankVision.featherRings(
-          ideal,
-          self.x,
-          self.y,
-          DARK_FEATHER,
-          DARK_FEATHER_STEPS
-        );
-        for (const ring of rings) {
-          mask.globalAlpha = ring.alpha;
-          tracePolygon(mask, ring.points);
-          mask.fill();
-        }
         mask.globalAlpha = 1;
+        tracePolygon(mask, ideal);
+        mask.fill();
       }
 
-      // 2) 墙后阴影整块涂黑：硬边切断羽化，墙前（包括撞墙前的扇形边界）保持羽化。
+      // 2) 墙后阴影整块涂黑：墙前（包括撞墙前的扇形边界）保持可见。
       mask.globalCompositeOperation = 'source-over';
       mask.fillStyle = '#000';
       for (const shadow of shadows) {
@@ -2618,7 +2751,11 @@
       }
     }
 
+    // 黑幕本身是屏幕坐标的，绘制时不能再叠加相机变换。
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(darkMaskCanvas, 0, 0);
+    ctx.restore();
   }
 
   // ---------- 小地图 ----------
@@ -2654,13 +2791,21 @@
 
   // 地图底与墙体：服务端下发的 rects 和碰撞、视野射线用的是同一套矩形；
   // 外围边框矩形的中心在世界边界上、半宽超出地图，所以先裁到地图矩形再画。
+  // 墙体可能带任意旋转角度，这里按 layout 等比缩放后做 translate/rotate。
   function drawMinimapWalls(c, layout) {
     if (!maze || !Array.isArray(maze.rects)) return;
+    const scale = layout.scale;
     c.fillStyle = MINIMAP_WALL;
     for (const rect of maze.rects) {
-      const box = TankMinimap.rectToMini(layout, rect);
-      if (!box || !(box.w > 0) || !(box.h > 0)) continue;
-      c.fillRect(box.x, box.y, box.w, box.h);
+      if (!rect || !(rect.hw > 0) || !(rect.hh > 0)) continue;
+      const angle = Number.isFinite(rect.angle) ? rect.angle : 0;
+      const cx = layout.x + rect.cx * scale;
+      const cy = layout.y + rect.cy * scale;
+      c.save();
+      c.translate(cx, cy);
+      if (angle) c.rotate(angle);
+      c.fillRect(-rect.hw * scale, -rect.hh * scale, rect.hw * 2 * scale, rect.hh * 2 * scale);
+      c.restore();
     }
   }
 
@@ -2724,7 +2869,7 @@
   }
 
   // 把主画面同款视野遮罩缩到小地图上：同样先整块填黑、用理想视野挖洞，
-  // 再把墙后阴影涂黑。不放羽化（小地图尺寸小，硬边更清晰）。
+  // 再把墙后阴影涂黑；和主画面一样使用硬边。
   function drawMinimapDarkness(c, layout, self) {
     const width = minimapCanvas.width;
     const height = minimapCanvas.height;
@@ -2804,11 +2949,13 @@
 
 
   // ---------- 视野跟随 ----------
-  // 视口固定 720×480 世界像素（9×6 格，正好等于最小档地图，见 camera.js）：
-  // 不管屏幕/地图多大，所有玩家看到的世界范围一致；画面中心始终跟着自己的坦克走，
-  // 贴到地图边缘时视口夹紧、坦克会离开画面中心。
+  // 视野永远保持 3:2：视口固定 720×480 世界像素（9×6 格，正好等于最小档地图，
+  // 见 camera.js），画布也固定按 960×640 渲染。不管屏幕多大、地图是什么比例，
+  // 游戏窗口的形状都不会变；画面中心始终跟着自己的坦克走，贴到地图边缘时视口夹紧。
   // 阵亡后先保持跟随视角 2 秒（镜头停在阵亡位置），再用过渡动画拉远到整张地图；
   // 复活时再用过渡动画推回坦克。观战者没有坦克，始终看全图。
+  // 全图视野会把整张地图装进一个 3:2 的矩形里：非 3:2 的自定义地图会在地图外留边，
+  // 但整张图始终完整可见，过渡过程中的视口也保持 3:2。
   // 活着时还可以手动在全图 / 跟随之间切换（桌面 V 键、移动端右侧的视野按钮），
   // 切换同样走这里的过渡动画；手动全图打开后会一直保持（阵亡后也不拉回），
   // 每回合开局复位成默认的跟随视角。
@@ -2853,7 +3000,8 @@
     btnViewToggle.setAttribute('aria-pressed', full ? 'true' : 'false');
   }
 
-  // 本帧应该用哪种视角。view 是视口矩形：跟随 = 720×480，全图 = 整个世界。
+  // 本帧应该用哪种视角。view 是视口矩形：跟随 = 720×480；
+  // 全图 = 完整包含世界、且同样保持 3:2 的矩形（非 3:2 地图会在地图外留边）。
   // 手动全图优先，并且阵亡后继续保持（否则会先被拉近到尸体再拉远，镜头来回抖一下）；
   // 没有手动全图时：活着跟随；阵亡后前 2 秒停在阵亡位置，之后自动拉远到全图。
   function desiredCamera(now) {
@@ -2881,11 +3029,13 @@
     // 每帧先把画布变换复位：上一帧可能留下了视野跟随的相机变换。
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#1B4B43';
+    // 画布固定 3:2；非 3:2 地图的全图视野会在画面里留出一圈地图外区域，
+    // 这里先铺成和小地图一样的深色底，地图地板稍后按世界矩形单独绘制。
+    ctx.fillStyle = '#06110F';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // 视野跟随：把视口铺满整个画布，之后所有世界坐标绘制都自动跟着走
-    // （包括最后画的暗黑遮罩——它也是按世界坐标画的，同一个变换会把两者对齐）。
+    // 视野跟随：把视口铺满整个画布，之后所有世界坐标绘制都自动跟着走。
+    // 暗黑遮罩内部也使用同一个相机变换来挖洞，所以视野边界和场景完全对齐。
     // 正常移动时视口直接贴着坦克，不做平滑（坦克始终在画面中心）；
     // 只在"跟随 ⇄ 全图"的模式切换时（阵亡拉远 / 复活推近 / 手动切换），
     // 对视口矩形做缓入缓出的插值缩放。
@@ -2914,6 +3064,10 @@
     const camera = TankCamera.computeTransform(view, canvas.width, canvas.height);
     ctx.setTransform(camera.scale, 0, 0, camera.scale, camera.tx, camera.ty);
 
+    // 地板只铺世界矩形：全图视野装下非 3:2 地图时，地图外的部分保持上面的深色底。
+    ctx.fillStyle = '#1B4B43';
+    ctx.fillRect(0, 0, worldW, worldH);
+
     drawCapturePoint(); // 压在地板之上、迷宫墙之下：墙体挡住的那一截会被墙盖住
     drawMaze();
     drawItems();
@@ -2932,7 +3086,7 @@
     drawPointCaptureFx(now);
     drawHitSparks(now);
     drawFloatTexts(now);
-    drawDarkness(); // 必须最后画：视野之外的墙、坦克、子弹、特效统统一片黑
+    drawDarkness(camera); // 必须最后画：视野之外的墙、坦克、子弹、特效统统一片黑
     // 黑幕之后补画自己的昵称/血量/弹药，保证这三项操作必需的信息永远不被遮挡。
     if (dark) drawSelfStatus();
 

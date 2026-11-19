@@ -336,3 +336,58 @@ function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+// ---------- 任意旋转矩形 ----------
+test('旋转矩形：展开的线段端点就是旋转后的四个角', () => {
+  const rect = { cx: 100, cy: 50, hw: 40, hh: 5, angle: Math.PI / 6 };
+  const segments = buildSegments([rect]);
+  assert.equal(segments.length, 4);
+
+  const c = Math.cos(rect.angle);
+  const s = Math.sin(rect.angle);
+  const expected = [
+    [rect.cx - rect.hw * c + rect.hh * s, rect.cy - rect.hw * s - rect.hh * c],
+    [rect.cx + rect.hw * c + rect.hh * s, rect.cy + rect.hw * s - rect.hh * c],
+    [rect.cx + rect.hw * c - rect.hh * s, rect.cy + rect.hw * s + rect.hh * c],
+    [rect.cx - rect.hw * c - rect.hh * s, rect.cy - rect.hw * s + rect.hh * c],
+  ];
+  const endpoints = [];
+  for (const seg of segments) endpoints.push([seg.x1, seg.y1], [seg.x2, seg.y2]);
+
+  for (const [ex, ey] of expected) {
+    const found = endpoints.some(([x, y]) => Math.hypot(x - ex, y - ey) < 1e-9);
+    assert.ok(found, `缺少旋转后的角点 (${ex}, ${ey})`);
+  }
+});
+
+test('旋转 90° 的墙：射线在墙的左侧边缘被截断', () => {
+  // 墙心 (150, 0)，局部半宽 5、半高 100，转 90° 后变成水平墙，
+  // 在世界坐标里覆盖 x=50..250、y=-5..5。
+  const segments = buildSegments([{ cx: 150, cy: 0, hw: 5, hh: 100, angle: Math.PI / 2 }]);
+  close(distAt(segments, 0), 50, 1e-6, '水平墙左边缘');
+  close(distAt(segments, Math.PI), DEFAULT_NEAR_RADIUS, 1e-6, '背后不受影响');
+});
+
+test('旋转 90° 的墙：阴影覆盖墙后、不覆盖墙前', () => {
+  const shadows = wallShadowPolygons(
+    [{ cx: 150, cy: 0, hw: 5, hh: 100, angle: Math.PI / 2 }],
+    0,
+    0,
+    380
+  );
+  assert.equal(shadows.length, 1);
+  assert.ok(pointInPolygon(shadows[0], 350, 0), '墙后应被阴影覆盖');
+  assert.ok(!pointInPolygon(shadows[0], 25, 0), '墙前不应被阴影覆盖');
+});
+
+test('旋转墙体参与可见多边形：不会越过墙面', () => {
+  const segments = buildSegments([{ cx: 150, cy: 0, hw: 5, hh: 100, angle: Math.PI / 2 }]);
+  const points = visibilityPolygon({ segments, x: 0, y: 0, angle: 0 });
+  assert.ok(points.length > 10);
+  for (const p of points) {
+    // 墙覆盖 x=50..250、y=-5..5；除了墙上下方绕过去的点，正前方不应出现 x>50 且 |y|<5 的顶点
+    const behindWall = p.x > 50.5 && p.x < 249.5 && Math.abs(p.y) < 4.5;
+    assert.ok(!behindWall, `可见顶点穿过旋转墙: (${p.x}, ${p.y})`);
+  }
+});
+

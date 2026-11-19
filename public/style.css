@@ -64,24 +64,37 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 .nickname-field { max-width: 320px; margin: 0 auto 18px; text-align: left; }
 .btn-start-game { max-width: 320px; margin: 0 auto; padding: 16px; font-size: 18px; }
 
-/* 开始页右上角「设置」入口：绝对定位，不参与居中排版 */
+/* 两个角落入口共用同一套胶囊外观：「地图编辑器」在右上，「设置」在左上 */
 #view-landing { position: relative; }
-.landing-settings {
-  position: absolute;
-  top: max(20px, env(safe-area-inset-top));
-  right: max(20px, env(safe-area-inset-right));
-  z-index: 5;
+.landing-pill {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 9px 16px;
   background: var(--panel); color: var(--text);
   border: 2px solid var(--ink); border-radius: 999px;
   box-shadow: 3px 3px 0 var(--ink);
   font-family: 'Space Grotesk', sans-serif; font-size: 13px; font-weight: 700;
+  text-decoration: none;
   cursor: pointer;
 }
-.landing-settings-icon { width: 17px; height: 17px; flex-shrink: 0; }
-.landing-settings:hover { border-color: var(--green); }
-.landing-settings:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+.landing-pill-icon { width: 17px; height: 17px; flex-shrink: 0; }
+.landing-pill:hover { border-color: var(--green); }
+.landing-pill:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+
+/* 设置固定左上 */
+.landing-settings {
+  position: absolute;
+  top: max(20px, env(safe-area-inset-top));
+  left: max(20px, env(safe-area-inset-left));
+  z-index: 5;
+}
+/* 编辑器固定右上：末尾的箭头是「会在新标签页打开」的唯一提示，别删 */
+.landing-editor {
+  position: absolute;
+  top: max(20px, env(safe-area-inset-top));
+  right: max(20px, env(safe-area-inset-right));
+  z-index: 5;
+}
+.landing-editor-ext { width: 13px; height: 13px; flex-shrink: 0; margin-left: 1px; opacity: .6; }
 
 /* ---------- 设置页 ---------- */
 #view-settings {
@@ -158,7 +171,9 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 @media (max-width: 560px) {
   .settings-page-panel { padding: 16px; }
   .settings-head h1 { font-size: 28px; }
-  .landing-settings { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); padding: 8px 14px; }
+  .landing-settings { top: max(14px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); }
+  .landing-editor { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); }
+  .landing-pill { padding: 8px 14px; }
   .settings-back { top: max(14px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); }
 }
 
@@ -274,8 +289,10 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 .room-badge.waiting { background: var(--green); color: var(--ink); }
 .room-badge.playing { background: var(--yellow); color: var(--ink); }
 .room-badge.full { background: var(--red); color: var(--text); }
-/* 模式徽章：低调的描边小块，和状态徽章区分开 */
-.room-mode {
+/* 模式 / 地图徽章：低调的描边小块，和状态徽章区分开 */
+.room-mode,
+.room-map {
+  display: inline-block;
   padding: 2px 7px; border-radius: 6px;
   background: rgba(143, 189, 182, 0.16);
   border: 1px solid rgba(143, 189, 182, 0.35);
@@ -469,6 +486,8 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 
 /* 地图大小：三档按钮竖排，选中档黄色高亮；非房主看到的按钮是禁用态（只读）。 */
 .map-picker { display: flex; flex-direction: column; gap: 8px; }
+/* 自定义地图可能很多：限制高度并滚动，避免把右侧设置面板拉得过长 */
+#custom-map-picker { max-height: 240px; overflow-y: auto; padding-right: 4px; }
 .map-option {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   width: 100%; padding: 10px 12px;
@@ -488,7 +507,7 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 .map-option:disabled:not(.active) { opacity: .45; }
 .map-option:disabled.active { opacity: .85; }
 
-/* 地图类型：两列按钮，名称 + 一行布局摘要；5 个类型时最后一项“随机”占满整行。 */
+/* 地图类型：两列按钮，名称 + 一行布局摘要；类型数为奇数时最后一项占满整行。 */
 .map-type-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .map-type-option {
   display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
@@ -579,6 +598,8 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 
 /* 初始血量：数字输入 + 两侧 −/+ 微调；非房主整组禁用，只读显示当前值 */
 .settings-group + .settings-group { margin-top: 18px; }
+/* 自定义地图区块内的小提示：紧跟选项，不额外撑高分组间距 */
+.settings-group .settings-hint { margin: 8px 0 0; }
 .hp-control { display: flex; align-items: center; gap: 8px; }
 .hp-step {
   flex: 0 0 auto; width: 34px; height: 38px;
@@ -706,7 +727,7 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   background: #1B4B43;
   border-radius: 12px;
 }
-/* 小地图：画布右上角的覆盖层。内部固定 480×320（地图恒为 3:2），
+/* 小地图：画布右上角的覆盖层。内部固定 480×320（小地图恒为 3:2，地图按短边等比放入），
    CSS 缩放到 150×100，高分屏也不会糊；不接收指针事件，不会挡住操作。
    半透明（opacity）让下面的游戏画面透出来一点，减少对视野的遮挡；
    不设 z-index：按 DOM 顺序排在主画布之后、开局公告/观战横幅/复活条/结算遮罩之前，

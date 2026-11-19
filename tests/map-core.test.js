@@ -1,0 +1,254 @@
+'use strict';
+
+// 地图核心几何 / 自定义地图格式的单元测试（node --test 直接跑）：
+//   1. 圆-矩形净空检测与 physics.circleRectOverlap 随机对拍，防止两份实现漂移；
+//   2. 可达区域：封闭空腔不会被算进最大连通分量；
+//   3. 自由点采样：间距、禁区、可达点；
+//   4. 自定义地图 JSON 校验：尺寸/名称/非有限数/零面积墙/警告；
+//   5. 记录 → maze：外边界、尺寸、wallsV/wallsH 为空。
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const physics = require('../physics');
+const mapCore = require('../public/map-core');
+
+function makeRng(seed) {
+  let a = seed >>> 0;
+  return function rng() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('圆-矩形净空检测与 physics 完全一致（含任意旋转角）', () => {
+  const rand = makeRng(20261114);
+  for (let i = 0; i < 300; i++) {
+    const rect = {
+      cx: rand() * 400 - 100,
+      cy: rand() * 300 - 50,
+      hw: 2 + rand() * 60,
+      hh: 2 + rand() * 60,
+      angle: rand() * Math.PI * 2 - Math.PI,
+    };
+    for (let j = 0; j < 20; j++) {
+      const x = rand() * 400 - 50;
+      const y = rand() * 300 - 50;
+      const radius = 1 + rand() * 20;
+      const expected = !!physics.circleRectOverlap(x, y, radius, rect);
+      const actual = mapCore.circleRectOverlap(x, y, radius, rect);
+      assert.equal(
+        actual,
+        expected,
+        `不一致 rect=${JSON.stringify(rect)} point=(${x},${y}) r=${radius}`
+      );
+    }
+  }
+});
+
+test('isCircleClear：空数组全净空，任意一面墙重叠就不净空', () => {
+  assert.equal(mapCore.isCircleClear([], 10, 10, 5), true);
+  assert.equal(mapCore.isCircleClear(null, 10, 10, 5), true);
+  const rect = { cx: 100, cy: 100, hw: 20, hh: 5, angle: 0 };
+  assert.equal(mapCore.isCircleClear([rect], 100, 100, 5), false);
+  assert.equal(mapCore.isCircleClear([rect], 100, 140, 5), true);
+});
+
+test('矩形四角：旋转 90° 后长宽互换', () => {
+  const corners = mapCore.rectCorners({ cx: 100, cy: 100, hw: 40, hh: 10, angle: Math.PI / 2 });
+  assert.equal(corners.length, 4);
+  // 旋转 90° 后，原来 x 方向的半宽 40 变成 y 方向
+  const ys = corners.map((p) => p.y);
+  const xs = corners.map((p) => p.x);
+  assert.ok(Math.min(...ys) <= 60 + 1e-6 && Math.max(...ys) >= 140 - 1e-6);
+  assert.ok(Math.min(...xs) >= 90 - 1e-6 && Math.max(...xs) <= 110 + 1e-6);
+});
+
+test('可达区域：封闭空腔内部清晰可见，但不属于最大连通分量', () => {
+  const worldW = 320;
+  const worldH = 240;
+  // 中心一个 72×72 的封闭空腔（四面墙），空腔内部对坦克半径 15 是净空的。
+  const room = [
+    { cx: 160, cy: 80, hw: 48, hh: 4, angle: 0 },
+    { cx: 160, cy: 160, hw: 48, hh: 4, angle: 0 },
+    { cx: 120, cy: 120, hw: 4, hh: 48, angle: 0 },
+    { cx: 200, cy: 120, hw: 4, hh: 48, angle: 0 },
+  ];
+  const rects = mapCore.addBorderRects(room, worldW, worldH);
+  const free = mapCore.buildFreeSpace({ rects, worldW, worldH, step: 5, radius: 15 });
+
+  const idxInside = (120 / 5) * free.gw + 160 / 5;
+  assert.equal(free.clear[idxInside], 1, '封闭空腔内部应该是净空的');
+  assert.equal(free.reachable[idxInside], 0, '封闭空腔内部不应属于最大连通分量');
+
+  const idxOutside = (40 / 5) * free.gw + 40 / 5;
+  assert.equal(free.reachable[idxOutside], 1, '外部空地应该是可达的');
+
+  // spots 里不允许出现空腔内部的点
+  for (const spot of free.spots) {
+    const inside = spot.x > 124 && spot.x < 196 && spot.y > 84 && spot.y < 156;
+    assert.ok(!inside, `可达点不应落在封闭空腔里: (${spot.x}, ${spot.y})`);
+  }
+  assert.ok(free.spots.length > 0);
+});
+
+test('可达区域：完全被实心块覆盖时没有可用点', () => {
+  const worldW = 160;
+  const worldH = 160;
+  const rects = mapCore.addBorderRects([{ cx: 80, cy: 80, hw: 200, hh: 200, angle: 0 }], worldW, worldH);
+  const free = mapCore.buildFreeSpace({ rects, worldW, worldH, step: 10, radius: 15 });
+  assert.equal(free.spots.length, 0);
+  assert.equal(free.largestCount, 0);
+});
+
+test('isPointReachable：封闭空腔内部的格心不可达，外部格心可达', () => {
+  const worldW = 320;
+  const worldH = 240;
+  const room = [
+    { cx: 160, cy: 80, hw: 48, hh: 4, angle: 0 },
+    { cx: 160, cy: 160, hw: 48, hh: 4, angle: 0 },
+    { cx: 120, cy: 120, hw: 4, hh: 48, angle: 0 },
+    { cx: 200, cy: 120, hw: 4, hh: 48, angle: 0 },
+  ];
+  const rects = mapCore.addBorderRects(room, worldW, worldH);
+  const free = mapCore.buildFreeSpace({ rects, worldW, worldH, step: 10, radius: 15 });
+  assert.equal(mapCore.isPointReachable(free, 160, 120), false, '封闭房间中心不可达');
+  assert.equal(mapCore.isPointReachable(free, 40, 40), true, '外部格心可达');
+  // 与采样网格不对齐的点无法用这张网格判断，保守返回 false
+  assert.equal(mapCore.isPointReachable(free, 43, 47), false);
+});
+
+test('自由点采样：数量、间距、禁区、避让距离都生效', () => {
+  const worldW = 400;
+  const worldH = 300;
+  const rects = mapCore.addBorderRects([], worldW, worldH);
+  const free = mapCore.buildFreeSpace({ rects, worldW, worldH, step: 10, radius: 15 });
+  const rand = makeRng(7);
+  const picked = mapCore.pickFreeSpots({
+    freeSpace: free,
+    count: 5,
+    spacing: 60,
+    avoidZones: [{ x: 200, y: 150, r: 90 }],
+    avoid: [{ x: 40, y: 40 }],
+    avoidDist: 80,
+    rand,
+  });
+  assert.equal(picked.length, 5);
+  const seen = new Set();
+  for (const p of picked) {
+    assert.ok(mapCore.isCircleClear(rects, p.x, p.y, 15), `点压墙: (${p.x}, ${p.y})`);
+    assert.ok(Math.hypot(p.x - 200, p.y - 150) >= 90, '点落在禁区里');
+    assert.ok(Math.hypot(p.x - 40, p.y - 40) >= 80, '点离规避点太近');
+    const key = `${p.x},${p.y}`;
+    assert.ok(!seen.has(key), '点重复');
+    seen.add(key);
+  }
+  for (let i = 0; i < picked.length; i++) {
+    for (let j = i + 1; j < picked.length; j++) {
+      assert.ok(
+        Math.hypot(picked[i].x - picked[j].x, picked[i].y - picked[j].y) >= 60,
+        '两点间距不足'
+      );
+    }
+  }
+});
+
+test('自由点采样：放不下时放宽间距，但绝不返回压墙点', () => {
+  const worldW = 200;
+  const worldH = 200;
+  const rects = mapCore.addBorderRects([], worldW, worldH);
+  const free = mapCore.buildFreeSpace({ rects, worldW, worldH, step: 10, radius: 15 });
+  const picked = mapCore.pickFreeSpots({
+    freeSpace: free,
+    count: 1000,
+    spacing: 400,
+    rand: makeRng(3),
+  });
+  assert.ok(picked.length > 0);
+  for (const p of picked) {
+    assert.ok(mapCore.isCircleClear(rects, p.x, p.y, 15));
+  }
+  assert.ok(picked.length <= free.spots.length);
+});
+
+test('validateMapRecord：合法记录、警告和错误', () => {
+  const valid = {
+    format: 'tank-map',
+    version: 1,
+    name: '测试图',
+    cols: 12,
+    rows: 8,
+    cell: 80,
+    walls: [
+      { cx: 480, cy: 320, hw: 100, hh: 5, angle: Math.PI * 1.5 },
+      { cx: 200, cy: 200, hw: 40, hh: 40, angle: 0 },
+    ],
+  };
+  const ok = mapCore.validateMapRecord(valid);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.map.walls.length, 2);
+  // 角度归一化到 (-π, π]
+  assert.ok(Math.abs(ok.map.walls[0].angle + Math.PI / 2) < 1e-9);
+
+  const lowCols = mapCore.validateMapRecord({ ...valid, cols: 2 });
+  assert.equal(lowCols.ok, false);
+  assert.ok(lowCols.errors.some((e) => e.includes('列数')));
+
+  const badName = mapCore.validateMapRecord({ ...valid, name: '   ' });
+  assert.equal(badName.ok, false);
+  assert.ok(badName.errors.some((e) => e.includes('名称')));
+
+  const zeroWall = mapCore.validateMapRecord({
+    ...valid,
+    walls: [{ cx: 10, cy: 10, hw: 0, hh: 5, angle: 0 }],
+  });
+  assert.equal(zeroWall.ok, false);
+
+  const nanWall = mapCore.validateMapRecord({
+    ...valid,
+    walls: [{ cx: NaN, cy: 10, hw: 5, hh: 5, angle: 0 }],
+  });
+  assert.equal(nanWall.ok, false);
+
+  const empty = mapCore.validateMapRecord({ ...valid, walls: [] });
+  assert.equal(empty.ok, true);
+  assert.ok(empty.warnings.some((w) => w.includes('没有墙体')));
+
+  const outside = mapCore.validateMapRecord({
+    ...valid,
+    walls: [{ cx: 5000, cy: 5000, hw: 10, hh: 10, angle: 0 }],
+  });
+  assert.equal(outside.ok, true);
+  assert.ok(outside.warnings.some((w) => w.includes('地图外')));
+});
+
+test('recordToMaze：补外边界、尺寸正确、不生成 wallsV/wallsH', () => {
+  const map = mapCore.validateMapRecord({
+    format: 'tank-map',
+    version: 1,
+    name: '边框图',
+    cols: 12,
+    rows: 8,
+    cell: 80,
+    walls: [{ cx: 480, cy: 320, hw: 100, hh: 5, angle: Math.PI / 4 }],
+  }).map;
+  const maze = mapCore.recordToMaze(map);
+  assert.equal(maze.worldW, 960);
+  assert.equal(maze.worldH, 640);
+  assert.equal(maze.rects.length, 5, '1 面墙 + 4 条外边界');
+  assert.equal(maze.wallsV, null);
+  assert.equal(maze.wallsH, null);
+  // 外边界矩形的中心在边界上
+  assert.ok(maze.rects.some((r) => r.cx === 0 && r.cy === 320));
+  assert.ok(maze.rects.some((r) => r.cx === 960 && r.cy === 320));
+});
+
+test('addBorderRects 不修改传入数组', () => {
+  const walls = [{ cx: 10, cy: 10, hw: 5, hh: 5, angle: 0 }];
+  const all = mapCore.addBorderRects(walls, 100, 100);
+  assert.equal(walls.length, 1);
+  assert.equal(all.length, 5);
+});

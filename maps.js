@@ -14,9 +14,7 @@
  * 随机源通过参数注入，单元测试可以用固定种子复现。
  */
 
-// “随机”不是一种具体布局，而是每回合从下面四种里抽一种。
 const CONCRETE_MAP_TYPES = ['maze', 'open', 'symmetric', 'scatter'];
-const MAP_TYPE_KEYS = [...CONCRETE_MAP_TYPES, 'random'];
 
 function shuffle(arr, rand) {
   for (let i = arr.length - 1; i > 0; i--) {
@@ -302,11 +300,12 @@ function buildRects(wallsV, wallsH, cols, rows, cell, wallThick) {
     }
   }
 
-  // 外边界
-  rects.push({ cx: worldW / 2, cy: 0, hw: worldW / 2 + wallThick, hh: wallThick / 2 });
-  rects.push({ cx: worldW / 2, cy: worldH, hw: worldW / 2 + wallThick, hh: wallThick / 2 });
-  rects.push({ cx: 0, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick });
-  rects.push({ cx: worldW, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick });
+  // 外边界。border 标记只用于客户端区分"这 4 条是地图边框"，
+  // 这样主画面可以继续用原来的 strokeRect 画边框，不会和墙体矩形重叠加粗。
+  rects.push({ cx: worldW / 2, cy: 0, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true });
+  rects.push({ cx: worldW / 2, cy: worldH, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true });
+  rects.push({ cx: 0, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true });
+  rects.push({ cx: worldW, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true });
 
   return rects;
 }
@@ -314,7 +313,7 @@ function buildRects(wallsV, wallsH, cols, rows, cell, wallThick) {
 /**
  * 按类型生成一局地图。
  *
- * @param {string} type maze | open | symmetric | scatter | random
+ * @param {string} type maze | open | symmetric | scatter
  * @param {object} opts { cols, rows, cell, wallThick, rand }
  * @returns {{ type: string, wallsV: boolean[][], wallsH: boolean[][], rects: object[] }}
  */
@@ -324,21 +323,18 @@ function generateMap(type, opts = {}) {
     throw new Error('地图行列数必须是 >= 2 的整数');
   }
 
-  const resolved = type === 'random'
-    ? CONCRETE_MAP_TYPES[Math.floor(rand() * CONCRETE_MAP_TYPES.length)]
-    : type;
-  if (!CONCRETE_MAP_TYPES.includes(resolved)) {
+  if (!CONCRETE_MAP_TYPES.includes(type)) {
     throw new Error(`未知的地图类型: ${type}`);
   }
 
   let walls;
-  if (resolved === 'maze') walls = generateMaze(cols, rows, rand);
-  else if (resolved === 'open') walls = generateOpen(cols, rows);
-  else if (resolved === 'symmetric') walls = generateSymmetric(cols, rows, rand);
+  if (type === 'maze') walls = generateMaze(cols, rows, rand);
+  else if (type === 'open') walls = generateOpen(cols, rows);
+  else if (type === 'symmetric') walls = generateSymmetric(cols, rows, rand);
   else walls = generateScatter(cols, rows, rand);
 
   return {
-    type: resolved,
+    type,
     wallsV: walls.wallsV,
     wallsH: walls.wallsH,
     rects: buildRects(walls.wallsV, walls.wallsH, cols, rows, cell, wallThick),
@@ -347,7 +343,6 @@ function generateMap(type, opts = {}) {
 
 module.exports = {
   CONCRETE_MAP_TYPES,
-  MAP_TYPE_KEYS,
   generateMap,
   generateMaze,
   generateOpen,

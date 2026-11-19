@@ -5,13 +5,12 @@
 //   2. 非房主修改被拒绝，且不会产生 room_update 广播
 //   3. 非法类型（包括 'constructor' 这种原型链 key）被拒绝
 //   4. 房主修改后所有玩家同步；类型和大小互不影响
-//   5. 开局广播的 mapType / mapLayout / 墙体数据与所选类型一致
+//   5. 开局广播的 mapType / 墙体数据与所选类型一致
 //   6. 对局进行中不允许修改地图类型
-//   7. random 开局会落到一个具体布局
+//   7. 地图来源可在自动生成 / 自定义地图间切换，并恢复上次选择
 const WebSocket = require('ws');
 
 const URL = process.env.WS_URL || 'ws://127.0.0.1:8080';
-const CONCRETE_TYPES = ['maze', 'open', 'symmetric', 'scatter'];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -96,6 +95,11 @@ async function main() {
   const invalid = await waitForMsg(host.client, (m) => m.type === 'error', 'error(非法类型)');
   check(/无效/.test(invalid.message), `非法类型被拒绝：${invalid.message}`);
 
+  // 已移除的 random 类型也必须被拒绝
+  send(host.client, { type: 'set_map_type', mapType: 'random' });
+  const randomGone = await waitForMsg(host.client, (m) => m.type === 'error', 'error(random 已移除)');
+  check(/无效/.test(randomGone.message), `random 类型已被拒绝：${randomGone.message}`);
+
   // 原型链上的 key 也不能绕过类型校验
   send(host.client, { type: 'set_map_type', mapType: 'constructor' });
   const protoKey = await waitForMsg(host.client, (m) => m.type === 'error', 'error(原型链 key)');
@@ -116,7 +120,6 @@ async function main() {
   send(host.client, { type: 'start_game' });
   const start = await waitForMsg(host.client, (m) => m.type === 'game_start', 'game_start(large/open)');
   check(start.mapType === 'open', `game_start 带地图类型 open（实际 ${start.mapType}）`);
-  check(start.mapLayout === 'open', `game_start 带具体布局 open（实际 ${start.mapLayout}）`);
   check(start.worldW === 1200 && start.worldH === 800, `large 世界尺寸 1200×800（实际 ${start.worldW}×${start.worldH}）`);
   const noVerticalWalls = start.maze.wallsV.every((row) => row.every((w) => w === false));
   const noHorizontalWalls = start.maze.wallsH.every((row) => row.every((w) => w === false));
@@ -131,7 +134,7 @@ async function main() {
   host.client.ws.close();
   await sleep(200);
 
-  // ---------- 场景二：散块 / 对称 / 随机 ----------
+  // ---------- 场景二：散块 ----------
   const host2 = await createRoom('房主2');
   const guest2 = await joinRoom('队员2', host2.joined.code);
   await waitForMsg(host2.client, (m) => m.type === 'room_update' && m.players.length === 2, 'room_update(2人, 场景二)');
@@ -142,23 +145,59 @@ async function main() {
   const scatterStart = await waitForMsg(host2.client, (m) => m.type === 'game_start', 'game_start(scatter)');
   const scatterWalls = scatterStart.maze.wallsV.flat().filter(Boolean).length
     + scatterStart.maze.wallsH.flat().filter(Boolean).length;
-  check(scatterStart.mapType === 'scatter' && scatterStart.mapLayout === 'scatter', '散块图开局类型正确');
+  check(scatterStart.mapType === 'scatter', '散块图开局类型正确');
   check(scatterWalls > 0, `散块图确实有短墙（${scatterWalls} 条）`);
 
   guest2.client.ws.close();
   host2.client.ws.close();
   await sleep(200);
 
-  // 随机：房间设置保持 random，但开局必须落到一个具体布局
+  // ---------- 场景三：地图来源切换 ----------
   const host3 = await createRoom('房主3');
   const guest3 = await joinRoom('队员3', host3.joined.code);
-  await waitForMsg(host3.client, (m) => m.type === 'room_update' && m.players.length === 2, 'room_update(2人, 随机)');
-  send(host3.client, { type: 'set_map_type', mapType: 'random' });
-  await waitForMsg(host3.client, (m) => m.type === 'room_update' && m.mapType === 'random', 'room_update(random)');
-  send(host3.client, { type: 'start_game' });
-  const randomStart = await waitForMsg(host3.client, (m) => m.type === 'game_start', 'game_start(random)');
-  check(randomStart.mapType === 'random', `random 房间设置的 mapType 保持 random（实际 ${randomStart.mapType}）`);
-  check(CONCRETE_TYPES.includes(randomStart.mapLayout), `random 开局落到具体布局（实际 ${randomStart.mapLayout}）`);
+  await waitForMsg(host3.client, (m) => m.type === 'room_update' && m.players.length === 2, 'room_update(2人, 来源)');
+
+  send(host3.client, { type: 'set_map_source', source: 'custom' });
+  const customUpdate = await waitForMsg(
+    host3.client,
+    (m) => m.type === 'room_update' && m.mapSource === 'custom',
+    'room_update(自定义来源)'
+  );
+  const selectedKey = customUpdate.customMap ? customUpdate.customMap.key : null;
+  check(customUpdate.customMap === null || typeof selectedKey === 'string', '切到自定义来源后地图状态合法');
+
+  send(host3.client, { type: 'set_map_source', source: 'generated' });
+  const generatedUpdate = await waitForMsg(
+    host3.client,
+    (m) => m.type === 'room_update' && m.mapSource === 'generated',
+    'room_update(自动生成来源)'
+  );
+  check(generatedUpdate.customMap === null, '自动生成来源不携带自定义地图');
+
+  send(host3.client, { type: 'set_map_source', source: 'custom' });
+  const customAgain = await waitForMsg(
+    host3.client,
+    (m) => m.type === 'room_update' && m.mapSource === 'custom',
+    'room_update(切回自定义来源)'
+  );
+  check(
+    selectedKey === null ? customAgain.customMap === null : customAgain.customMap && customAgain.customMap.key === selectedKey,
+    '切回自定义来源恢复上次选择'
+  );
+
+  if (customAgain.customMap) {
+    send(host3.client, { type: 'start_game' });
+    const customStart = await waitForMsg(host3.client, (m) => m.type === 'game_start', 'game_start(custom)');
+    check(
+      customStart.mapSource === 'custom' && customStart.customMap && customStart.customMap.key === selectedKey,
+      `自定义来源开局使用选中地图（实际 ${customStart.customMap && customStart.customMap.key}）`
+    );
+  } else {
+    // 没有任何自定义地图时来源仍可切，但开局必须被拒绝。
+    send(host3.client, { type: 'start_game' });
+    const noMapError = await waitForMsg(host3.client, (m) => m.type === 'error', 'error(没有自定义地图)');
+    check(/自定义地图/.test(noMapError.message), `没有自定义地图时拒绝开局：${noMapError.message}`);
+  }
 
   guest3.client.ws.close();
   host3.client.ws.close();

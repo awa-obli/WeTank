@@ -5,14 +5,12 @@
 //   2. 所有格心都不会落在墙体里（出生点/道具点都在格心）；
 //   3. 所有格子互相连通（不会围出封闭房间）；
 //   4. 空旷图没有任何内墙；对称图左右镜像；散块图有墙但不贴边；
-//   5. 随机类型每次都会落到一个具体类型，并覆盖全部四种；
-//   6. 同一种子可复现，非法类型会报错。
+//   5. 同一种子可复现，非法类型会报错。
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const physics = require('../physics');
 const {
-  MAP_TYPE_KEYS,
   CONCRETE_MAP_TYPES,
   generateMap,
 } = require('../maps');
@@ -123,8 +121,7 @@ function assertSymmetric(map, cols, label) {
   }
 }
 
-test('地图类型注册表包含迷宫、空旷、对称、散块和随机', () => {
-  assert.deepEqual(MAP_TYPE_KEYS, ['maze', 'open', 'symmetric', 'scatter', 'random']);
+test('地图类型注册表包含迷宫、空旷、对称、散块', () => {
   assert.deepEqual(CONCRETE_MAP_TYPES, ['maze', 'open', 'symmetric', 'scatter']);
 });
 
@@ -176,16 +173,6 @@ test('散块地图有短墙，但没有形成封闭区域', () => {
       );
     }
   }
-});
-
-test('随机类型会落到具体类型，并且四种都能抽到', () => {
-  const seen = new Set();
-  for (let seed = 1; seed <= 200; seed++) {
-    const map = build('random', PRESETS.medium.cols, PRESETS.medium.rows, seed);
-    assert.ok(CONCRETE_MAP_TYPES.includes(map.type), `random 返回了非具体类型: ${map.type}`);
-    seen.add(map.type);
-  }
-  assert.deepEqual([...seen].sort(), [...CONCRETE_MAP_TYPES].sort(), '200 个种子没有覆盖全部四种布局');
 });
 
 test('同一种子可复现（测试与调试依赖这一点）', () => {

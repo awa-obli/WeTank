@@ -3,12 +3,16 @@
 /**
  * 视野跟随的相机几何。
  *
- * 逻辑视口固定为 720×480 世界像素（正好是 9×6 格、最小档地图的尺寸，也是全部地图
- * 统一的 3:2 比例）。不管屏幕多大、地图多大，每个玩家看到的世界范围都是这个
- * 720×480 的矩形：
- *   - 目标是自己的坦克，视口中心跟着它走；
- *   - 视口碰到地图边界就夹紧，不会露出地图外的虚空；
+ * 视野永远保持 3:2，和地图本身的比例无关。
+ *
+ * 逻辑视口固定为 720×480 世界像素（3:2，正好是 9×6 格、最小档地图的尺寸）：
+ *   - 跟随视角：视口中心跟着自己的坦克走，碰到地图边界就夹紧；
+ *   - 全图视角：把整张地图装进一个 3:2 的矩形里（非 3:2 地图会在两侧或上下
+ *     留出一点地图外区域），所以阵亡拉远、观战、手动切全图时视口仍然是 3:2；
  *   - 地图本身不比视口大时（小地图），整图居中，视口不动。
+ *
+ * 画布也固定按 3:2 渲染（RENDER_W×RENDER_H），不再跟随地图尺寸，
+ * 因此自定义正方形/超宽地图都不会把游戏画面撑成别的比例。
  *
  * 这个模块同时被浏览器（挂到 window.TankCamera）和 Node 单元测试使用，
  * 所以和 vision.js 一样用最简单的 UMD 包装，不依赖任何 DOM / Canvas API。
@@ -20,6 +24,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const VIEW_W = 720;
   const VIEW_H = 480;
+  // 画布固定渲染分辨率（3:2）。CSS 再把它等比缩放到容器宽度，
+  // 所以地图尺寸/比例只影响世界内容，不影响游戏窗口的形状。
+  const RENDER_W = 960;
+  const RENDER_H = 640;
 
   function clamp(v, min, max) {
     return v < min ? min : v > max ? max : v;
@@ -57,8 +65,8 @@
   /**
    * 世界坐标视口 → 画布像素的变换（覆盖式缩放：视口铺满画布，多出来的部分居中裁掉）。
    *
-   * 地图固定 3:2、画布也按世界宽高等比，所以两个方向的缩放比本来就相等；
-   * 万一以后出现别的比例，取较大的一侧，保证画面不出现空白边。
+   * 视口（跟随/全图/过渡帧）和画布都固定 3:2，所以两个方向的缩放比本来就相等，
+   * 永远不会裁掉画面；万一调用方传入了别的比例，仍取较大的一侧，保证画面不出现空白边。
    *
    * @param {{x:number, y:number, w:number, h:number}} view computeView 的结果
    * @param {number} canvasW, canvasH 画布像素尺寸
@@ -83,11 +91,27 @@
   /**
    * 整张地图的视口：阵亡后拉远、观战时使用。
    *
+   * 返回一个完整包含世界、且严格保持 VIEW_W:VIEW_H（3:2）的矩形。
+   * 地图本身是 3:2 时就是整个世界；正方形/超宽/超高的自定义地图会按较长的
+   * 一边向外扩，多出来的区域落在世界之外（居中留边），整张地图仍然完整可见。
+   * 这样跟随 → 全图的插值两端都是 3:2，过渡过程中的视口也始终是 3:2。
+   *
    * @param {number} worldW, worldH 世界尺寸
    * @returns {{x:number, y:number, w:number, h:number}}
    */
   function fullView(worldW, worldH) {
-    return { x: 0, y: 0, w: worldW, h: worldH };
+    const w = Number.isFinite(worldW) && worldW > 0 ? worldW : VIEW_W;
+    const h = Number.isFinite(worldH) && worldH > 0 ? worldH : VIEW_H;
+    const aspect = VIEW_W / VIEW_H;
+    // 世界比 3:2 宽：宽度撑满，高度补到 3:2；否则高度撑满，宽度补到 3:2。
+    const viewW = w / h >= aspect ? w : h * aspect;
+    const viewH = w / h >= aspect ? w / aspect : h;
+    return {
+      x: (w - viewW) / 2,
+      y: (h - viewH) / 2,
+      w: viewW,
+      h: viewH,
+    };
   }
 
   /**
@@ -119,6 +143,8 @@
   return {
     VIEW_W,
     VIEW_H,
+    RENDER_W,
+    RENDER_H,
     computeView,
     computeTransform,
     fullView,

@@ -3,8 +3,9 @@
 // 房间列表的端到端测试（需要先启动服务端，默认连 ws://127.0.0.1:8080）：
 //   1. 建房必须带房间名，空房间名会被拒绝且不会产生房间；
 //   2. room_list 包含房间名、房间码、当前人数、状态；
-//   3. 列表不携带地图档位 / 初始血量等房间内设置；
-//   4. 有人加入、离开、开局、最后一人退出时，列表实时更新。
+//   3. 等待中的列表不携带地图档位 / 初始血量等房间内设置；
+//   4. 开局后列表才下发本局地图标签所需的地图信息；
+//   5. 有人加入、离开、开局、最后一人退出时，列表实时更新。
 const WebSocket = require('ws');
 
 const URL = process.env.WS_URL || 'ws://127.0.0.1:8080';
@@ -83,10 +84,11 @@ async function main() {
   check(room.playerCount === 1 && room.maxPlayers === 10, `列表显示人数（实际 ${room.playerCount}/${room.maxPlayers}）`);
   check(room.state === 'lobby', `列表显示等待状态（实际 ${room.state}）`);
   check(
-    !Object.prototype.hasOwnProperty.call(room, 'mapType')
+    !Object.prototype.hasOwnProperty.call(room, 'mapSource')
+      && !Object.prototype.hasOwnProperty.call(room, 'mapType')
       && !Object.prototype.hasOwnProperty.call(room, 'mapSize')
       && !Object.prototype.hasOwnProperty.call(room, 'maxHp'),
-    '列表不携带地图类型 / 地图档位 / 初始血量'
+    '等待中的房间不携带地图来源 / 地图类型 / 地图档位 / 初始血量'
   );
 
   // ---------- 加入后人数更新 ----------
@@ -108,7 +110,15 @@ async function main() {
     (m) => m.type === 'room_list' && m.rooms.some((r) => r.code === joined.code && r.state === 'playing'),
     'room_list(游戏中)'
   );
-  check(playing.rooms.find((r) => r.code === joined.code).state === 'playing', '开局后列表状态变为游戏中');
+  const playingRoom = playing.rooms.find((r) => r.code === joined.code);
+  check(playingRoom.state === 'playing', '开局后列表状态变为游戏中');
+  check(
+    playingRoom.mapSource === 'generated'
+      && playingRoom.mapType === 'maze'
+      && playingRoom.mapSize === 'medium'
+      && playingRoom.customMap === null,
+    `开局后列表携带本局地图信息（实际 ${playingRoom.mapSource} / ${playingRoom.mapType} / ${playingRoom.mapSize}）`
+  );
 
   // ---------- 离开后人数减少；最后一人离开后房间消失 ----------
   guest.ws.close();

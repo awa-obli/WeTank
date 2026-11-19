@@ -8,6 +8,7 @@ const WebSocket = require('ws');
 const physics = require('./physics');
 const { pickSpawnCells, pickRespawnCell } = require('./spawn');
 const { generateMap } = require('./maps');
+const mapCore = require('./public/map-core');
 const {
   LASER_LENGTH,
   LASER_MAX_BOUNCES,
@@ -37,8 +38,8 @@ const WALL_THICK = 10;
 
 // ---------- 地图尺寸 ----------
 // 房间级设置：房主在大厅里选择，开局时按当前类型/档位生成地图。
-// 三档统一保持 3:2 的宽高比（720×480 / 960×640 / 1200×800），
-// 客户端画布随 worldW/worldH 自适应缩放时宽高比不会跳变。
+// 三档预设统一保持 3:2 的宽高比（720×480 / 960×640 / 1200×800）；
+// 客户端视野固定 3:2 渲染，自定义地图尺寸只改变世界内容，不改变游戏窗口比例。
 const MAP_PRESETS = {
   small: { cols: 9, rows: 6 },
   medium: { cols: 12, rows: 8 },
@@ -48,17 +49,16 @@ const DEFAULT_MAP_SIZE = 'medium';
 
 // ---------- 地图类型 ----------
 // 地图类型和地图大小是两个独立设置：类型决定布局，大小决定网格尺寸。
-// maze 是原有默认值，保证老客户端/旧房间行为不变；random 每回合从其余四种里随机抽一种。
+// maze 是原有默认值，保证老客户端/旧房间行为不变。
 const MAP_TYPES = {
   maze: { key: 'maze', name: '迷宫' },
   open: { key: 'open', name: '空旷' },
   symmetric: { key: 'symmetric', name: '对称' },
   scatter: { key: 'scatter', name: '散块' },
-  random: { key: 'random', name: '随机' },
 };
 const DEFAULT_MAP_TYPE = 'maze';
 
-const TANK_RADIUS = 15;
+const TANK_RADIUS = mapCore.DEFAULT_TANK_RADIUS;
 const TANK_SPEED = 100;       // 前进 px/s
 const TANK_REVERSE_SPEED = 100; // 后退 px/s
 const TANK_ROT_SPEED = 4.0;   // rad/s
@@ -239,21 +239,135 @@ function makePlayer(id, name, ws, room) {
 }
 
 // 在网格里随机挑一个格子的中心点作为道具生成位置。
-// 墙体都生成在格子的边界上（见 maps.js），格子中心永远是空地，不用再做碰撞检测。
+// 默认地图的墙体都在格子边界上，格心一定是空地；自定义地图可能把实心块
+// 放在任意位置，所以额外接受一个 isClear(x, y) 回调，格心被墙盖住时继续换格子。
 // 尽量避开已经放了道具的格子，避免两个道具重叠在同一个点；
-// 格子数量有限，找不到空位时就放弃这次尝试，等下一轮 15 秒再刷。
-function pickRandomItemCell(occupiedCells, cols, rows) {
+// 格子数量有限，找不到空位时就交给调用方用可达区域兜底，或等下一轮再刷。
+function pickRandomItemCell(occupiedCells, cols, rows, isClear = null) {
   const maxTries = 20;
   for (let i = 0; i < maxTries; i++) {
     const r = Math.floor(Math.random() * rows);
     const c = Math.floor(Math.random() * cols);
     const key = `${r},${c}`;
-    if (!occupiedCells.has(key)) {
-      return { r, c, x: c * CELL + CELL / 2, y: r * CELL + CELL / 2 };
-    }
+    if (occupiedCells.has(key)) continue;
+    const x = c * CELL + CELL / 2;
+    const y = r * CELL + CELL / 2;
+    if (isClear && !isClear(x, y)) continue;
+    return { r, c, x, y };
   }
   return null;
 }
+
+// ---------- 自定义地图 ----------
+// data/maps/ 下的 tank-map JSON 在启动时全部自动加载，作为大厅「地图列表」区块的选项。
+// 房间用 customMapKey 单独记住选中的地图；每回合开始时按 key 取回预先展开好的墙体与可达区域。
+const CUSTOM_MAP_DIR = path.join(__dirname, 'data', 'maps');
+const CUSTOM_MAP_PREFIX = 'custom:';
+const customMaps = new Map(); // key -> 已展开的自定义地图
+
+// 校验地图记录、展开成 rects（含外边界），并预计算最大可达区域。
+// 可达区域在整场比赛里不变，这里只算一次；后面出生点/道具/据点都直接复用。
+function buildCustomMap(record, source = '') {
+  const result = mapCore.validateMapRecord(record);
+  if (!result.ok) throw new Error(result.errors.join('；'));
+  const maze = mapCore.recordToMaze(result.map);
+  // 先按 10px 网格采样；如果可用点不够 10 人（窄走廊可能被网格漏掉），
+  // 再退到 5px 网格重算一次。自定义图只在启动时算一次，成本可以接受。
+  // 这段逻辑抽在 map-core.buildPlayableFreeSpace 里，编辑器页面调用同一个函数，
+  // 保证"编辑器显示的可用出生点"和这里能否开局的判定完全一致。
+  const freeSpace = mapCore.buildPlayableFreeSpace({
+    rects: maze.rects,
+    worldW: maze.worldW,
+    worldH: maze.worldH,
+    radius: TANK_RADIUS,
+    minSpots: MAX_PLAYERS,
+  });
+  if (freeSpace.spots.length === 0) {
+    throw new Error('地图里没有坦克可以站立的空间');
+  }
+  return {
+    name: result.map.name,
+    cols: maze.cols,
+    rows: maze.rows,
+    cell: maze.cell,
+    worldW: maze.worldW,
+    worldH: maze.worldH,
+    rects: maze.rects,
+    freeSpace,
+    source,
+    warnings: result.warnings,
+  };
+}
+
+// 注册一张自定义地图，key 用文件名（同一目录下不会重名；重复时追加序号）。
+function registerCustomMap(record, source = '') {
+  const map = buildCustomMap(record, source);
+  const base = source
+    ? path.basename(source, path.extname(source))
+    : (map.name || 'map');
+  let key = `${CUSTOM_MAP_PREFIX}${base}`;
+  let suffix = 2;
+  while (customMaps.has(key)) key = `${CUSTOM_MAP_PREFIX}${base}-${suffix++}`;
+  map.key = key;
+  customMaps.set(key, map);
+  return map;
+}
+
+function clearCustomMaps() {
+  customMaps.clear();
+}
+
+function getCustomMap(key) {
+  return customMaps.get(key) || null;
+}
+
+// 大厅「地图列表」区块的选项列表；自定义来源下没有地图时列表为空。
+function getCustomMapList() {
+  return [...customMaps.values()].map((map) => ({
+    key: map.key,
+    name: map.name,
+    cols: map.cols,
+    rows: map.rows,
+  }));
+}
+
+// 下发给客户端的当前选中地图摘要；未选中时为 null。
+function getCustomMapSummary(key) {
+  const map = getCustomMap(key);
+  if (!map) return null;
+  return { key: map.key, name: map.name, cols: map.cols, rows: map.rows };
+}
+
+// 扫描目录并加载全部合法地图；单个文件出错只告警，不影响服务器启动。
+function loadCustomMapsFromDir(dir = CUSTOM_MAP_DIR) {
+  let files;
+  try {
+    files = fs.readdirSync(dir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    throw err;
+  }
+  const loaded = [];
+  for (const file of files.sort()) {
+    if (!file.toLowerCase().endsWith('.json')) continue;
+    const absPath = path.join(dir, file);
+    try {
+      const raw = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+      const map = registerCustomMap(raw, absPath);
+      if (map.freeSpace.spots.length < MAX_PLAYERS) {
+        console.warn(
+          `自定义地图「${map.name}」可用站立点只有 ${map.freeSpace.spots.length} 个，`
+          + `不足 ${MAX_PLAYERS} 人`
+        );
+      }
+      loaded.push(map);
+    } catch (err) {
+      console.warn(`自定义地图加载失败（${file}）：${err.message}`);
+    }
+  }
+  return loaded;
+}
+
 
 // ---------- 地图生成 ----------
 // 具体的迷宫 / 空旷 / 对称 / 散块布局和碰撞矩形都在 maps.js 里生成，
@@ -292,10 +406,12 @@ class Room {
     this.nextDiamondId = 1;
     this.diamondSpawnAcc = 0;
     // 地图类型/大小与初始血量都是房间级设置：房主在大厅里改，每回合开始时按它生成地图/补满血量。
-    // mapLayout 记录本回合实际使用的布局：mapType 为 random 时它和 mapType 不同。
     this.mapType = DEFAULT_MAP_TYPE;
-    this.mapLayout = null;
     this.mapSize = DEFAULT_MAP_SIZE;
+    // 地图来源：generated 按类型/大小生成；custom 使用 data/maps 里的地图。
+    // customMapKey 记住选中的自定义地图，切回 generated 时保留，方便切回来恢复上次选择。
+    this.mapSource = 'generated';
+    this.customMapKey = null;
     this.maxHp = DEFAULT_MAX_HP;
     // 游戏模式与各模式的胜利目标同样是房间级设置，只在大厅可改：
     //   brawl   → killTarget（击杀数）
@@ -323,6 +439,11 @@ class Room {
     this.teamCaptures = { red: 0, blue: 0 };   // 占点：队伍占领次数
     this.teamDiamonds = { red: 0, blue: 0 };   // 收集：队伍总钻石
     this.teamWins = { red: 0, blue: 0 };       // 经典：队伍回合胜场
+    // 开局失败时的具体原因（自定义地图缺失 / 可用出生点不足）。
+    // startMatch 返回 false 后由 start_game 处理器读出来发给房主。
+    this.startError = null;
+    // 自定义地图的可达区域缓存；默认地图按需构建，自定义图直接复用加载时算好的结果。
+    this.freeSpace = null;
     const preset = MAP_PRESETS[this.mapSize];
     this.cols = preset.cols;
     this.rows = preset.rows;
@@ -352,6 +473,10 @@ class Room {
       spectators: this.spectatorList(),
       mapType: this.mapType,
       mapSize: this.mapSize,
+      // generated=按类型/大小生成，custom=使用选中地图；自定义列表由 joined 消息单独下发。
+      mapSource: this.mapSource,
+      // 当前实际使用的自定义地图摘要；按类型生成时为 null。
+      customMap: this.mapSource === 'custom' ? getCustomMapSummary(this.customMapKey) : null,
       maxHp: this.maxHp,
       mode: this.mode,
       // 团队对抗开关与四类团队统计都下发，客户端按当前模式选用对应的一份。
@@ -522,11 +647,27 @@ class Room {
   }
 
   startMatch() {
+    this.startError = null;
     // 团队对抗开赛前再兜底一次分队，并拒绝"某一队没人"的开局。
     if (this.teamMode) {
       this.ensureTeams();
       const counts = this.teamCounts();
-      if (counts.red === 0 || counts.blue === 0) return false;
+      if (counts.red === 0 || counts.blue === 0) {
+        this.startError = '团队对抗需要红蓝两队都至少有一名玩家';
+        return false;
+      }
+    }
+    // 选择自定义来源但没有可用地图（例如 data/maps 为空）时不能开局；
+    // 选中的自定义地图可用出生点也可能少于房间人数，同样必须拦下。
+    const custom = this.mapSource === 'custom' ? getCustomMap(this.customMapKey) : null;
+    if (this.mapSource === 'custom' && !custom) {
+      this.startError = '还没有可用的自定义地图，请先添加地图文件';
+      return false;
+    }
+    if (custom && custom.freeSpace.spots.length < this.players.size) {
+      const available = custom.freeSpace.spots.length;
+      this.startError = `自定义地图「${custom.name}」可用出生点不足（需要 ${this.players.size} 个，当前 ${available} 个）`;
+      return false;
     }
     for (const p of this.players.values()) p.score = 0;
     this.resetTeamScores();
@@ -540,11 +681,12 @@ class Room {
   gameStartMessage(extra = {}) {
     return {
       type: 'game_start',
-      // 墙体数据：wallsV/wallsH 用于绘制，rects 与碰撞/激光用的是同一套矩形，
-      // 客户端暗黑模式直接拿它做视线遮挡，保证"看到的墙"和"挡视线的墙"完全一致。
+      // 墙体数据：rects 是物理/激光/视野/绘制共用的同一套矩形；
+      // 默认地图额外带 wallsV/wallsH（旧客户端兼容），自定义地图这两项为 null，
+      // 客户端统一按 rects + angle 绘制。
       maze: {
-        wallsV: this.maze.wallsV,
-        wallsH: this.maze.wallsH,
+        wallsV: this.maze.wallsV || null,
+        wallsH: this.maze.wallsH || null,
         rects: this.maze.rects,
         cell: CELL,
         cols: this.cols,
@@ -556,9 +698,10 @@ class Room {
       worldW: this.worldW,
       worldH: this.worldH,
       mapType: this.mapType,
-      // random 时这里才是本回合真正抽中的布局；其他类型与 mapType 相同。
-      mapLayout: this.mapLayout,
+      mapSource: this.mapSource,
       mapSize: this.mapSize,
+      // 本局实际使用的自定义地图摘要；按类型生成时为 null。
+      customMap: this.mapSource === 'custom' ? getCustomMapSummary(this.customMapKey) : null,
       maxHp: this.maxHp,
       mode: this.mode,
       teamMode: this.teamMode,
@@ -638,19 +781,33 @@ class Room {
   startRound() {
     // 每回合都按房间当前的地图类型/大小重新生成，尺寸在世界坐标里是"真"的，
     // 坦克碰撞、子弹反弹、边界 clamp 全部直接用这套尺寸，客户端只负责按 worldW/worldH 缩放显示。
-    const preset = MAP_PRESETS[this.mapSize];
-    this.cols = preset.cols;
-    this.rows = preset.rows;
-    this.worldW = preset.cols * CELL;
-    this.worldH = preset.rows * CELL;
-    const map = generateMap(this.mapType, {
-      cols: this.cols,
-      rows: this.rows,
-      cell: CELL,
-      wallThick: WALL_THICK,
-    });
-    this.mapLayout = map.type;
-    this.maze = { wallsV: map.wallsV, wallsH: map.wallsH, rects: map.rects };
+    // 地图来源为自定义时，尺寸/墙体全部以那张图为准，忽略地图类型/大小设置。
+    this.freeSpace = null;
+    // startMatch 已保证 custom 来源一定有可用地图；这里异常状态下取不到时退回生成，
+    // 避免定时器路径因为坏状态直接抛错。
+    const custom = this.mapSource === 'custom' ? getCustomMap(this.customMapKey) : null;
+    if (custom) {
+      this.cols = custom.cols;
+      this.rows = custom.rows;
+      this.worldW = custom.worldW;
+      this.worldH = custom.worldH;
+      this.maze = { wallsV: null, wallsH: null, rects: custom.rects };
+      // 自定义图整场比赛不变，加载时算好的可达区域直接复用。
+      this.freeSpace = custom.freeSpace;
+    } else {
+      const preset = MAP_PRESETS[this.mapSize];
+      this.cols = preset.cols;
+      this.rows = preset.rows;
+      this.worldW = preset.cols * CELL;
+      this.worldH = preset.rows * CELL;
+      const map = generateMap(this.mapType, {
+        cols: this.cols,
+        rows: this.rows,
+        cell: CELL,
+        wallThick: WALL_THICK,
+      });
+      this.maze = { wallsV: map.wallsV, wallsH: map.wallsH, rects: map.rects };
+    }
     this.bullets = [];
     this.items = [];
     this.itemSpawnAcc = 0;
@@ -678,9 +835,14 @@ class Room {
       cell: CELL,
       count: this.players.size,
       avoidZones,
+      rects: this.maze.rects,
+      freeSpace: this.freeSpace,
+      tankRadius: TANK_RADIUS,
     });
     [...this.players.values()].forEach((p, i) => {
       const spot = spawns[i];
+      // startMatch 已经校验过可达点数量；这里只是防御性兜底，避免异常地图让整局崩掉。
+      if (!spot) return;
       p.x = spot.x;
       p.y = spot.y;
       p.angle = Math.random() * Math.PI * 2;
@@ -719,16 +881,135 @@ class Room {
   }
 
   // 生成一个新据点（id 递增，客户端据此判断"换点了"）。
-  // 位置完全随机：不对齐格心、不避开存活坦克，只保留一个半径的边距让整个圆留在图内。
+  // 位置仍然完全随机、允许跨墙，但自定义地图的实心块可能把圆心整个埋住，
+  // 所以这里要求圆心至少能让坦克站下（净空检测）；找不到时从可达区域兜底。
   createNewPoint() {
+    // 自定义地图：优先从最大可达区域里取圆心，避免把据点放进被墙围死的空腔。
+    // 圆心仍允许跨墙（圆圈本来就是跨墙设计），只是圆心本身必须站得下坦克。
+    if (this.freeSpace) {
+      const free = this.getFreeSpace();
+      const candidates = free.spots.filter((s) => (
+        s.x >= CAPTURE_RADIUS && s.x <= this.worldW - CAPTURE_RADIUS
+        && s.y >= CAPTURE_RADIUS && s.y <= this.worldH - CAPTURE_RADIUS
+      ));
+      const pool = candidates.length ? candidates : free.spots;
+      if (pool.length) {
+        const spot = pool[Math.floor(Math.random() * pool.length)];
+        const point = createCapturePoint({
+          cols: this.cols,
+          rows: this.rows,
+          cell: CELL,
+          radius: CAPTURE_RADIUS,
+        });
+        point.x = spot.x;
+        point.y = spot.y;
+        point.id = this.nextPointId++;
+        return point;
+      }
+    }
+
+    for (let i = 0; i < 40; i++) {
+      const point = createCapturePoint({
+        cols: this.cols,
+        rows: this.rows,
+        cell: CELL,
+        radius: CAPTURE_RADIUS,
+      });
+      if (mapCore.isCircleClear(this.maze.rects, point.x, point.y, TANK_RADIUS)) {
+        point.id = this.nextPointId++;
+        return point;
+      }
+    }
+    // 极端地图（大面积实心块）兜底：从最大可达区域里取一个点，并保留半径边距。
+    const free = this.getFreeSpace();
+    const spot = free.spots.length
+      ? free.spots[Math.floor(Math.random() * free.spots.length)]
+      : { x: this.worldW / 2, y: this.worldH / 2 };
     const point = createCapturePoint({
       cols: this.cols,
       rows: this.rows,
       cell: CELL,
       radius: CAPTURE_RADIUS,
     });
+    point.x = clamp(spot.x, CAPTURE_RADIUS, Math.max(CAPTURE_RADIUS, this.worldW - CAPTURE_RADIUS));
+    point.y = clamp(spot.y, CAPTURE_RADIUS, Math.max(CAPTURE_RADIUS, this.worldH - CAPTURE_RADIUS));
     point.id = this.nextPointId++;
     return point;
+  }
+
+  // ---------- 自由点采样 ----------
+  // 默认地图的格心一定净空，这个缓存通常用不到；自定义地图在加载时已经算好，
+  // startRound 会直接把它赋给 this.freeSpace。
+  getFreeSpace() {
+    if (this.freeSpace) return this.freeSpace;
+    let free = mapCore.buildFreeSpace({
+      rects: this.maze.rects,
+      worldW: this.worldW,
+      worldH: this.worldH,
+      step: 10,
+      radius: TANK_RADIUS,
+    });
+    // 默认地图不会用到；自定义图如果 10px 网格漏掉了窄走廊，再用 5px 补一次。
+    if (free.spots.length < MAX_PLAYERS) {
+      const fine = mapCore.buildFreeSpace({
+        rects: this.maze.rects,
+        worldW: this.worldW,
+        worldH: this.worldH,
+        step: 5,
+        radius: TANK_RADIUS,
+      });
+      if (fine.spots.length > free.spots.length) free = fine;
+    }
+    this.freeSpace = free;
+    return this.freeSpace;
+  }
+
+  // 某个格心是否在最大可达区域里（自定义图的封闭房间内部会返回 false）。
+  // 默认地图没有 freeSpace 缓存，直接视为可达。
+  isSpotReachable(x, y) {
+    if (!this.freeSpace) return true;
+    return mapCore.isPointReachable(this.freeSpace, x, y);
+  }
+
+  // 在可达区域里找一个半径 radius 的圆不与墙/已有道具/玩家重叠的位置。
+  // 道具和钻石的格心候选失败时才会走到这里，默认地图不会触发。
+  pickFreePlacement(radius) {
+    const avoid = [];
+    for (const it of this.items) avoid.push({ x: it.x, y: it.y });
+    for (const d of this.diamonds) avoid.push({ x: d.x, y: d.y });
+    for (const p of this.players.values()) {
+      if (p.alive) avoid.push({ x: p.x, y: p.y });
+    }
+    const free = this.getFreeSpace();
+    const spot = mapCore.pickFreeSpots({
+      freeSpace: free,
+      count: 1,
+      avoid,
+      avoidDist: radius * 2 + 4,
+    })[0];
+    if (!spot) return null;
+    return {
+      x: spot.x,
+      y: spot.y,
+      r: clamp(Math.floor(spot.y / CELL), 0, this.rows - 1),
+      c: clamp(Math.floor(spot.x / CELL), 0, this.cols - 1),
+    };
+  }
+
+  // 道具/钻石共用的位置选择：先随机格心（保持默认地图原有行为），
+  // 格心被实心块盖住或没有空位时，再从可达区域兜底。
+  pickItemSpot(radius) {
+    const occupied = new Set();
+    for (const it of this.items) occupied.add(`${it.cellR},${it.cellC}`);
+    for (const d of this.diamonds) occupied.add(`${d.cellR},${d.cellC}`);
+    const cell = pickRandomItemCell(
+      occupied,
+      this.cols,
+      this.rows,
+      (x, y) => mapCore.isCircleClear(this.maze.rects, x, y, radius)
+        && this.isSpotReachable(x, y),
+    );
+    return cell || this.pickFreePlacement(radius);
   }
 
   // ---------- 收集模式：钻石 ----------
@@ -745,14 +1026,22 @@ class Room {
       const r = clamp(Math.floor(p.y / CELL), 0, this.rows - 1);
       occupied.add(`${r},${c}`);
     }
-    const cell = pickRandomItemCell(occupied, this.cols, this.rows);
-    if (!cell) return null;
+    const cell = pickRandomItemCell(
+      occupied,
+      this.cols,
+      this.rows,
+      (x, y) => mapCore.isCircleClear(this.maze.rects, x, y, DIAMOND_RADIUS)
+        && this.isSpotReachable(x, y),
+    );
+    // 格心全被实心块盖住时从可达区域兜底（默认地图不会走到这里）。
+    const spot = cell || this.pickFreePlacement(DIAMOND_RADIUS);
+    if (!spot) return null;
     const diamond = {
       id: this.nextDiamondId++,
-      x: cell.x,
-      y: cell.y,
-      cellR: cell.r,
-      cellC: cell.c,
+      x: spot.x,
+      y: spot.y,
+      cellR: spot.r,
+      cellC: spot.c,
     };
     this.diamonds.push(diamond);
     return diamond;
@@ -788,7 +1077,11 @@ class Room {
         const dy = it.y - ny;
         return dx * dx + dy * dy < (DIAMOND_RADIUS + ITEM_RADIUS) * (DIAMOND_RADIUS + ITEM_RADIUS);
       });
-      if (!tooClose && this.isDiamondSpotClear(nx, ny)) {
+      // 掉落点不能隔着墙：从死亡点扫到候选点，扫掠命中说明中间有墙（可能掉进封闭房间）。
+      const blocked = physics.sweepCircleVsRects(
+        x, y, nx - x, ny - y, DIAMOND_RADIUS, this.maze.rects
+      );
+      if (!tooClose && !blocked && this.isDiamondSpotClear(nx, ny)) {
         sx = nx;
         sy = ny;
         break;
@@ -919,8 +1212,7 @@ class Room {
       if (speed !== 0) {
         const dx = Math.cos(p.angle) * speed * DT;
         const dy = Math.sin(p.angle) * speed * DT;
-        this.moveTankAxis(p, dx, 0);
-        this.moveTankAxis(p, 0, dy);
+        this.moveTank(p, dx, dy);
       }
 
       // 射击：冷却结束 + 弹药足够才打得出去。
@@ -1020,21 +1312,18 @@ class Room {
     this.itemSpawnAcc += DT;
     if (this.itemSpawnAcc >= ITEM_SPAWN_INTERVAL) {
       this.itemSpawnAcc -= ITEM_SPAWN_INTERVAL;
-      const occupied = new Set(this.items.map((it) => `${it.cellR},${it.cellC}`));
-      // 收集模式下道具不要刷在钻石同一格，避免两个可拾取物叠在一起。
-      for (const d of this.diamonds) occupied.add(`${d.cellR},${d.cellC}`);
-      const cell = pickRandomItemCell(occupied, this.cols, this.rows);
-      if (cell) {
+      const spot = this.pickItemSpot(ITEM_RADIUS);
+      if (spot) {
         // 1 点血模式下一发就淘汰，血量不是 0 就是满的，维修包永远回不了血，
         // 直接从刷新池里去掉，避免地图上出现没有意义的道具。
         const pool = this.maxHp > 1 ? ITEM_TYPES : ITEM_TYPES.filter((t) => t !== 'repair');
         this.items.push({
           id: this.nextItemId++,
           type: pool[Math.floor(Math.random() * pool.length)],
-          x: cell.x,
-          y: cell.y,
-          cellR: cell.r,
-          cellC: cell.c,
+          x: spot.x,
+          y: spot.y,
+          cellR: spot.r,
+          cellC: spot.c,
         });
       }
     }
@@ -1463,6 +1752,9 @@ class Room {
       avoid,
       avoidZones,
       minDist: TANK_RADIUS * 2,
+      rects: this.maze.rects,
+      freeSpace: this.freeSpace,
+      tankRadius: TANK_RADIUS,
     });
     if (spot) {
       p.x = spot.x;
@@ -1548,20 +1840,77 @@ class Room {
     return true;
   }
 
-  moveTankAxis(p, dx, dy) {
-    const nx = p.x + dx;
-    const ny = p.y + dy;
-    for (const rect of this.maze.rects) {
-      if (physics.circleRectOverlap(nx, ny, TANK_RADIUS, rect)) {
-        return; // 该轴方向被阻挡，放弃这次移动
+  // 玩家操控的坦克移动：沿期望方向走，碰到任意角度的墙时贴着墙滑，而不是整轴取消。
+  //
+  // 旧实现是"先走 x、再走 y，任一轴重叠就放弃这一轴"，对横平竖直的墙没问题，
+  // 但斜墙会把位移切成"走 x / 走 y"的台阶，看起来一顿一顿的。
+  // 这里按 2px 子步推进；子步内用圆-旋转矩形穿透检测把坦克推回墙面，
+  // 再把剩余速度投影到墙面切线（v' = v - (v·n)n），下一子步沿墙继续滑。
+  moveTank(p, dx, dy) {
+    const skin = 0.01;
+    const distance = Math.hypot(dx, dy);
+    if (!(distance > 1e-9)) return;
+
+    // 30Hz 下速度 100px/s 每帧约 3.3px，加速状态约 5px；2px 子步足够细，
+    // 又能把"斜墙滑动"的折线误差控制到肉眼不可见。
+    const steps = Math.max(1, Math.ceil(distance / 2));
+    let vx = dx / steps;
+    let vy = dy / steps;
+
+    for (let s = 0; s < steps; s++) {
+      if (Math.abs(vx) < 1e-9 && Math.abs(vy) < 1e-9) break;
+      let nx = p.x + vx;
+      let ny = p.y + vy;
+
+      // 一帧可能同时压到多面墙（墙角/两面斜墙），迭代几次把重叠推干净。
+      for (let iter = 0; iter < 4; iter++) {
+        let worst = null;
+        for (let i = 0; i < this.maze.rects.length; i++) {
+          const rect = this.maze.rects[i];
+          const overlap = physics.circleRectOverlap(nx, ny, TANK_RADIUS, rect);
+          if (!overlap) continue;
+          // 关键：用"最近点 → 圆心"的径向法线，而不是 `circleRectPenetration`
+          // 在角点处按较大分离轴挑一个面法线。面法线经过矩形顶点时会突然换向，
+          // 贴着墙滑到端点时会表现为抖两下；径向法线在圆角上是连续变化的。
+          let nxr;
+          let nyr;
+          let depth;
+          if (overlap.dist > 1e-9) {
+            nxr = overlap.dx / overlap.dist;
+            nyr = overlap.dy / overlap.dist;
+            depth = TANK_RADIUS - overlap.dist;
+          } else {
+            // 圆心已经在矩形内部（正常游戏里只有极端推挤才会发生）：
+            // 没有径向方向可用，退回按速度反方向挑一个面。
+            const hit = physics.circleRectPenetration(nx, ny, TANK_RADIUS, rect, vx, vy);
+            if (!hit) continue;
+            nxr = hit.nx;
+            nyr = hit.ny;
+            depth = hit.depth;
+          }
+          if (depth > 0 && (!worst || depth > worst.depth)) {
+            worst = { nx: nxr, ny: nyr, depth };
+          }
+        }
+        if (!worst) break;
+        // 沿法线推出，留一点点 skin，避免下一子步又判定为重叠。
+        nx += worst.nx * (worst.depth + skin);
+        ny += worst.ny * (worst.depth + skin);
+        // 只保留沿墙切线方向的速度分量；迎面分量被墙吃掉，坦克就自然滑行。
+        const dot = vx * worst.nx + vy * worst.ny;
+        if (dot < 0) {
+          vx -= dot * worst.nx;
+          vy -= dot * worst.ny;
+        }
       }
+
+      p.x = clamp(nx, TANK_RADIUS, this.worldW - TANK_RADIUS);
+      p.y = clamp(ny, TANK_RADIUS, this.worldH - TANK_RADIUS);
     }
-    p.x = clamp(nx, TANK_RADIUS, this.worldW - TANK_RADIUS);
-    p.y = clamp(ny, TANK_RADIUS, this.worldH - TANK_RADIUS);
   }
 
   // 坦克间的推挤碰撞：两两检测圆形重叠，重叠时沿两车圆心连线方向各退半步。
-  // 复用 moveTankAxis 逐轴移动，这样推挤时依然会被墙体挡住，不会把对方顶进墙里；
+  // 复用 moveTank，推挤时也会贴着墙滑，不会把对方顶进墙里或卡在斜墙上；
   // 多组坦克同时挤在一起时单次求解不够，所以跑几轮迭代让重叠量收敛得更干净。
   resolveTankCollisions(alivePlayers) {
     const minDist = TANK_RADIUS * 2;
@@ -1586,10 +1935,8 @@ class Room {
           const ny = dy / dist;
           const pushX = (nx * overlap) / 2;
           const pushY = (ny * overlap) / 2;
-          this.moveTankAxis(a, -pushX, 0);
-          this.moveTankAxis(a, 0, -pushY);
-          this.moveTankAxis(b, pushX, 0);
-          this.moveTankAxis(b, 0, pushY);
+          this.moveTank(a, -pushX, -pushY);
+          this.moveTank(b, pushX, pushY);
         }
       }
     }
@@ -1784,8 +2131,8 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocket.Server({ server });
 
 // ---------- 房间列表 ----------
-// 房间列表只暴露"选房间"需要的信息；地图档位、初始血量等游戏设置属于房间内部状态，
-// 不进列表、也不随列表同步，避免把列表变成第二份需要保持一致的游戏配置。
+// 房间列表只暴露"选房间"需要的信息；等待中的房间不暴露地图档位、初始血量等内部设置。
+// 开局后地图已经确定，才把本局地图标签需要的信息一并下发。
 function roomSummary(room) {
   const host = room.hostId ? room.players.get(room.hostId) : null;
   return {
@@ -1800,6 +2147,13 @@ function roomSummary(room) {
     mode: room.mode,
     teamMode: room.teamMode,
     darkMode: room.darkMode,
+    // 本局地图标签：只有开局后才有意义，等待中的房间保持旧列表字段不变。
+    ...(room.state !== 'lobby' ? {
+      mapSource: room.mapSource,
+      mapType: room.mapType,
+      mapSize: room.mapSize,
+      customMap: room.mapSource === 'custom' ? getCustomMapSummary(room.customMapKey) : null,
+    } : {}),
   };
 }
 
@@ -1867,11 +2221,13 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify({
         type: 'joined', code, roomName: room.name, playerId, hostId: room.hostId,
         spectating: false, players: room.playerList(), spectators: [],
-        mapType: room.mapType, mapSize: room.mapSize, maxHp: room.maxHp,
+        mapType: room.mapType, mapSize: room.mapSize, mapSource: room.mapSource, maxHp: room.maxHp,
         mode: room.mode, teamMode: room.teamMode, darkMode: room.darkMode,
         killTarget: room.killTarget, captureTarget: room.captureTarget,
         collectTarget: room.collectTarget, winScore: room.winScore, captureTime: CAPTURE_TIME,
         respawnDelay: BRAWL_RESPAWN_DELAY,
+        customMap: room.mapSource === 'custom' ? getCustomMapSummary(room.customMapKey) : null,
+        customMaps: getCustomMapList(),
       }));
       broadcastRoomList();
       return;
@@ -1905,11 +2261,13 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({
           type: 'joined', code, roomName: room.name, playerId, hostId: room.hostId,
           spectating: true, players: room.playerList(), spectators: room.spectatorList(),
-          mapType: room.mapType, mapSize: room.mapSize, maxHp: room.maxHp,
+          mapType: room.mapType, mapSize: room.mapSize, mapSource: room.mapSource, maxHp: room.maxHp,
           mode: room.mode, teamMode: room.teamMode, darkMode: room.darkMode,
           killTarget: room.killTarget, captureTarget: room.captureTarget,
           collectTarget: room.collectTarget, winScore: room.winScore, captureTime: CAPTURE_TIME,
           respawnDelay: BRAWL_RESPAWN_DELAY,
+          customMap: room.mapSource === 'custom' ? getCustomMapSummary(room.customMapKey) : null,
+          customMaps: getCustomMapList(),
         }));
         // 补发当前迷宫和状态，观战者不用等下一帧也能立即看到完整对局。
         ws.send(JSON.stringify(room.gameStartMessage({ spectating: true })));
@@ -1929,11 +2287,13 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify({
         type: 'joined', code, roomName: room.name, playerId, hostId: room.hostId,
         spectating: false, players: room.playerList(), spectators: room.spectatorList(),
-        mapType: room.mapType, mapSize: room.mapSize, maxHp: room.maxHp,
+        mapType: room.mapType, mapSize: room.mapSize, mapSource: room.mapSource, maxHp: room.maxHp,
         mode: room.mode, teamMode: room.teamMode, darkMode: room.darkMode,
         killTarget: room.killTarget, captureTarget: room.captureTarget,
         collectTarget: room.collectTarget, winScore: room.winScore, captureTime: CAPTURE_TIME,
         respawnDelay: BRAWL_RESPAWN_DELAY,
+        customMap: room.mapSource === 'custom' ? getCustomMapSummary(room.customMapKey) : null,
+        customMaps: getCustomMapList(),
       }));
       room.broadcastRoom();
       broadcastRoomList();
@@ -1966,6 +2326,41 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'set_map_source') {
+      // 地图来源（自动生成 / 自定义地图）是房主专属、且只在大厅可改：
+      // 开局后切换会让已经生成的墙体与房间设置对不上。
+      if (currentRoom.hostId !== playerId) {
+        ws.send(JSON.stringify({ type: 'error', message: '只有房主可以修改地图选择' }));
+        return;
+      }
+      if (currentRoom.state !== 'lobby') {
+        ws.send(JSON.stringify({ type: 'error', message: '游戏进行中不能修改地图选择' }));
+        return;
+      }
+      const source = String(msg.source || '');
+      if (source !== 'generated' && source !== 'custom') {
+        ws.send(JSON.stringify({ type: 'error', message: '无效的地图选择' }));
+        return;
+      }
+      let changed = false;
+      if (currentRoom.mapSource !== source) {
+        currentRoom.mapSource = source;
+        changed = true;
+      }
+      // 第一次切到自定义来源时自动选中列表里的第一张；没有任何自定义地图时
+      // 保持 customMapKey 为空，由大厅显示空列表提示，startMatch 会拒绝开局。
+      if (source === 'custom' && !getCustomMap(currentRoom.customMapKey)) {
+        const first = getCustomMapList()[0];
+        const nextKey = first ? first.key : null;
+        if (currentRoom.customMapKey !== nextKey) {
+          currentRoom.customMapKey = nextKey;
+          changed = true;
+        }
+      }
+      if (changed) currentRoom.broadcastRoom();
+      return;
+    }
+
     if (msg.type === 'set_map_type') {
       // 地图类型和地图大小一样是房主专属、且只在大厅可改：
       // 对局中换布局会让已经生成的墙体/出生点/子弹坐标对不上。
@@ -1987,6 +2382,38 @@ wss.on('connection', (ws) => {
         currentRoom.mapType = mapType;
         currentRoom.broadcastRoom();
       }
+      return;
+    }
+
+    if (msg.type === 'set_custom_map') {
+      // 自定义地图是独立于地图类型/大小的房主设置，且只在大厅可改。
+      if (currentRoom.hostId !== playerId) {
+        ws.send(JSON.stringify({ type: 'error', message: '只有房主可以修改自定义地图' }));
+        return;
+      }
+      if (currentRoom.state !== 'lobby') {
+        ws.send(JSON.stringify({ type: 'error', message: '游戏进行中不能修改自定义地图' }));
+        return;
+      }
+      const key = String(msg.customMap || '');
+      if (key && !getCustomMap(key)) {
+        ws.send(JSON.stringify({ type: 'error', message: '无效的自定义地图' }));
+        return;
+      }
+      const next = key || null;
+      let changed = false;
+      if (currentRoom.customMapKey !== next) {
+        currentRoom.customMapKey = next;
+        changed = true;
+      }
+      // 选具体地图时自动切到自定义来源；传空值保持旧客户端「不使用」的语义，
+      // 回到按地图类型/大小生成。
+      const nextSource = next ? 'custom' : 'generated';
+      if (currentRoom.mapSource !== nextSource) {
+        currentRoom.mapSource = nextSource;
+        changed = true;
+      }
+      if (changed) currentRoom.broadcastRoom();
       return;
     }
 
@@ -2224,9 +2651,13 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({ type: 'error', message: '至少需要2名玩家才能开始' }));
         return;
       }
-      // startMatch 内部会再兜底分队；返回 false 表示两队没有都分到人。
+      // startMatch 内部会再兜底分队；返回 false 表示两队没有都分到人，
+      // 或自定义地图的可用出生点不够。具体原因放在 startError 里。
       if (!currentRoom.startMatch()) {
-        ws.send(JSON.stringify({ type: 'error', message: '团队对抗需要红蓝两队都至少有一名玩家' }));
+        ws.send(JSON.stringify({
+          type: 'error',
+          message: currentRoom.startError || '团队对抗需要红蓝两队都至少有一名玩家',
+        }));
         return;
       }
       return;
@@ -2328,6 +2759,20 @@ function sanitizeRoomName(name) {
 // 直接 `node server.js` 时才真正监听端口；被测试 require 时只导出 Room 等符号，
 // 这样 tests/room.test.js 可以不起网络、直接驱动房间逻辑做确定性测试。
 if (require.main === module) {
+  // 启动时自动加载 data/maps/ 下的全部自定义地图，作为大厅「地图选择 → 自定义地图」里的选项。
+  // 单个文件坏了只告警并跳过，不影响服务器启动。
+  const loadedMaps = loadCustomMapsFromDir();
+  if (loadedMaps.length === 0) {
+    console.log(`未发现自定义地图（${CUSTOM_MAP_DIR}）`);
+  }
+  for (const map of loadedMaps) {
+    console.log(
+      `已加载自定义地图：${map.name}`
+      + `（${map.cols}×${map.rows}，${map.rects.length - 4} 面墙，`
+      + `可用站立点 ${map.freeSpace.spots.length} 个）`
+    );
+    for (const warning of map.warnings) console.warn(`地图警告（${map.name}）：${warning}`);
+  }
   server.listen(PORT, HOST, () => {
     console.log(`坦克大战服务器已启动: http://localhost:${PORT}`);
     console.log('局域网内其他人可通过 http://<你的局域网IP>:' + PORT + ' 访问加入');
@@ -2348,6 +2793,14 @@ module.exports = {
   DEFAULT_MODE,
   TEAMS,
   TEAM_KEYS,
+  CUSTOM_MAP_DIR,
+  buildCustomMap,
+  registerCustomMap,
+  clearCustomMaps,
+  getCustomMap,
+  getCustomMapList,
+  getCustomMapSummary,
+  loadCustomMapsFromDir,
   BRAWL_RESPAWN_DELAY,
   DEFAULT_KILL_TARGET,
   MIN_KILL_TARGET,
@@ -2381,6 +2834,7 @@ module.exports = {
   BULLET_DAMAGE,
   REPAIR_HEAL,
   ITEM_TYPES,
+  ITEM_RADIUS,
   LASER_LENGTH,
   LASER_MAX_BOUNCES,
   LASER_HALF_WIDTH,

@@ -131,3 +131,83 @@ test('复活点：所有格子都被占时仍能兜底返回一个格心', () =>
   assert.equal(spot.x, spot.c * CELL + CELL / 2);
   assert.equal(spot.y, spot.r * CELL + CELL / 2);
 });
+
+// ---------- 自定义地图：任意旋转矩形下的出生/复活 ----------
+const mapCore = require('../public/map-core');
+
+function customRects(cols, rows, walls) {
+  const worldW = cols * CELL;
+  const worldH = rows * CELL;
+  return mapCore.addBorderRects(walls, worldW, worldH);
+}
+
+test('自定义图：被实心块盖住的格心不会作为出生点', () => {
+  const cols = 12;
+  const rows = 8;
+  // 把左上角 (0,0) 整格盖死
+  const rects = customRects(cols, rows, [
+    { cx: CELL / 2, cy: CELL / 2, hw: CELL / 2 - 1, hh: CELL / 2 - 1, angle: 0 },
+  ]);
+  const rand = makeRng(99);
+  for (let round = 0; round < 30; round++) {
+    const spots = pickSpawnCells({ cols, rows, cell: CELL, count: MAX_PLAYERS, rects, rand });
+    assert.equal(spots.length, MAX_PLAYERS);
+    const seen = new Set();
+    for (const s of spots) {
+      assert.ok(mapCore.isCircleClear(rects, s.x, s.y, 15), `出生点压墙: (${s.x}, ${s.y})`);
+      assert.ok(!(s.r === 0 && s.c === 0), '不应出生在被盖住的格心');
+      const key = `${s.r},${s.c}`;
+      assert.ok(!seen.has(key), '出生点重复');
+      seen.add(key);
+    }
+  }
+});
+
+test('自定义图：格心全被小块盖住时，从可达区域兜底采样', () => {
+  const cols = 12;
+  const rows = 8;
+  // 每个格心放一块 36×36 的实心块：格心全废，但块与块之间留下 44px 宽的走廊。
+  const walls = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      walls.push({
+        cx: c * CELL + CELL / 2,
+        cy: r * CELL + CELL / 2,
+        hw: 18,
+        hh: 18,
+        angle: 0,
+      });
+    }
+  }
+  const rects = customRects(cols, rows, walls);
+  const spots = pickSpawnCells({
+    cols, rows, cell: CELL, count: MAX_PLAYERS, rects, rand: makeRng(5),
+  });
+  assert.equal(spots.length, MAX_PLAYERS, '走廊里应该能找到 10 个位置');
+  for (const s of spots) {
+    assert.ok(mapCore.isCircleClear(rects, s.x, s.y, 15), `兜底出生点压墙: (${s.x}, ${s.y})`);
+  }
+});
+
+test('自定义图：格心全被盖住时复活点也从可达区域取', () => {
+  const cols = 12;
+  const rows = 8;
+  const walls = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      walls.push({ cx: c * CELL + CELL / 2, cy: r * CELL + CELL / 2, hw: 18, hh: 18, angle: 0 });
+    }
+  }
+  const rects = customRects(cols, rows, walls);
+  const spot = pickRespawnCell({
+    cols,
+    rows,
+    cell: CELL,
+    rects,
+    minDist: 30,
+    avoid: [{ x: 40, y: 40 }],
+    rand: makeRng(11),
+  });
+  assert.ok(spot, '必须能找到兜底复活点');
+  assert.ok(mapCore.isCircleClear(rects, spot.x, spot.y, 15), `复活点压墙: (${spot.x}, ${spot.y})`);
+});

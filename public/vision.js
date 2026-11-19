@@ -33,9 +33,10 @@
 
   /**
    * 把服务端的墙体矩形展开成线段列表。
-   * 每个矩形贡献 4 条边；附带 minX/maxX/minY/maxY 用于快速剔除远处的墙。
+   * 每个矩形贡献 4 条边，矩形可以带任意旋转角（rect.angle，弧度）；
+   * 附带 minX/maxX/minY/maxY 用于快速剔除远处的墙。
    *
-   * @param {Array<{cx:number, cy:number, hw:number, hh:number}>} rects
+   * @param {Array<{cx:number, cy:number, hw:number, hh:number, angle?:number}>} rects
    * @returns {Array<{x1:number,y1:number,x2:number,y2:number,minX:number,minY:number,maxX:number,maxY:number}>}
    */
   function buildSegments(rects) {
@@ -45,17 +46,19 @@
       if (!r) continue;
       const { cx, cy, hw, hh } = r;
       if (!Number.isFinite(cx) || !Number.isFinite(cy) || !(hw > 0) || !(hh > 0)) continue;
-      const left = cx - hw;
-      const right = cx + hw;
-      const top = cy - hh;
-      const bottom = cy + hh;
-      const boxes = [
-        [left, top, right, top],
-        [right, top, right, bottom],
-        [right, bottom, left, bottom],
-        [left, bottom, left, top],
+      const angle = Number.isFinite(r.angle) ? r.angle : 0;
+      const c = Math.cos(angle);
+      const s = Math.sin(angle);
+      // 世界坐标 = 墙心 + lx * (c, s) + ly * (-s, c)
+      const corners = [
+        [cx - hw * c + hh * s, cy - hw * s - hh * c], // 左上
+        [cx + hw * c + hh * s, cy + hw * s - hh * c], // 右上
+        [cx + hw * c - hh * s, cy + hw * s + hh * c], // 右下
+        [cx - hw * c - hh * s, cy - hw * s + hh * c], // 左下
       ];
-      for (const [x1, y1, x2, y2] of boxes) {
+      for (let i = 0; i < 4; i++) {
+        const [x1, y1] = corners[i];
+        const [x2, y2] = corners[(i + 1) % 4];
         segments.push({
           x1, y1, x2, y2,
           minX: Math.min(x1, x2),
@@ -335,24 +338,32 @@
     if (!Array.isArray(rects) || !(length > 0)) return shadows;
     for (const r of rects) {
       if (!r) continue;
-      const left = r.cx - r.hw;
-      const right = r.cx + r.hw;
-      const top = r.cy - r.hh;
-      const bottom = r.cy + r.hh;
+      const { cx, cy, hw, hh } = r;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !(hw > 0) || !(hh > 0)) continue;
+      const angle = Number.isFinite(r.angle) ? r.angle : 0;
+      const co = Math.cos(angle);
+      const si = Math.sin(angle);
+      // 坦克中心变换到墙的局部坐标，判断是否落在墙内、以及离墙最近的局部点。
+      const dx = ox - cx;
+      const dy = oy - cy;
+      const lx = dx * co + dy * si;
+      const ly = -dx * si + dy * co;
       // 坦克在墙体内（正常游戏不会发生）：跳过，避免切线计算退化
-      if (ox > left && ox < right && oy > top && oy < bottom) continue;
+      if (Math.abs(lx) < hw && Math.abs(ly) < hh) continue;
+      const qx = Math.max(-hw, Math.min(lx, hw));
+      const qy = Math.max(-hh, Math.min(ly, hh));
+      const nearX = cx + qx * co - qy * si;
+      const nearY = cy + qx * si + qy * co;
       // 墙比关注区域还远：它的阴影起点也在关注区域之外，不必绘制
-      const nearX = Math.max(left, Math.min(ox, right));
-      const nearY = Math.max(top, Math.min(oy, bottom));
       if (Math.hypot(nearX - ox, nearY - oy) > length) continue;
 
-      // 四个角相对"墙心方向"的角度，找出角度最小的两个角作为切线端点。
-      const centerAngle = Math.atan2(r.cy - oy, r.cx - ox);
+      // 旋转后的四个角；相对"墙心方向"的角度最小/最大的两个角就是切线端点。
+      const centerAngle = Math.atan2(cy - oy, cx - ox);
       const corners = [
-        [left, top],
-        [right, top],
-        [right, bottom],
-        [left, bottom],
+        [cx - hw * co + hh * si, cy - hw * si - hh * co], // 左上
+        [cx + hw * co + hh * si, cy + hw * si - hh * co], // 右上
+        [cx + hw * co - hh * si, cy + hw * si + hh * co], // 右下
+        [cx - hw * co - hh * si, cy - hw * si + hh * co], // 左下
       ];
       let minRel = Infinity;
       let maxRel = -Infinity;

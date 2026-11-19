@@ -12,8 +12,8 @@
 
 <!-- ============ 首屏：开始游戏 ============ -->
 <section id="view-landing" class="view">
-  <button id="btn-open-settings" class="landing-settings" type="button" aria-label="打开设置">
-    <svg class="landing-settings-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+  <button id="btn-open-settings" class="landing-pill landing-settings" type="button" aria-label="打开设置">
+    <svg class="landing-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <circle cx="12" cy="12" r="3"></circle>
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
     </svg>设置
@@ -34,6 +34,18 @@
 
     <p id="landing-error" class="error-msg"></p>
   </div>
+
+  <!-- 地图编辑器：右上角入口，与「设置」同款胶囊；末尾箭头提示会在新标签页打开 -->
+  <a class="landing-pill landing-editor" href="editor.html" target="_blank" rel="noopener" aria-label="地图编辑器（在新标签页打开）">
+    <svg class="landing-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+      <path d="M3 12h18M12 3v18"></path>
+    </svg>地图编辑器
+    <svg class="landing-editor-ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <path d="M7 17 17 7"></path>
+      <path d="M9 7h8v8"></path>
+    </svg>
+  </a>
 </section>
 
 <!-- ============ 设置 ============ -->
@@ -158,7 +170,7 @@
         </div>
       </div>
 
-      <!-- 右列：游戏设置（模式与团队模式、胜负目标、地图类型与大小、初始血量） -->
+      <!-- 右列：游戏设置（模式与团队模式、胜负目标与初始血量、地图选择与类型/大小、地图列表） -->
       <aside class="lobby-side">
         <div class="settings-panel">
           <h2 class="settings-title">游戏设置</h2>
@@ -210,20 +222,29 @@
             </div>
           </div>
           <div class="settings-group">
-            <span class="settings-label">地图类型</span>
-            <div id="map-type-picker" class="map-type-picker" role="group" aria-label="地图类型"></div>
-          </div>
-          <div class="settings-group">
-            <span class="settings-label">地图大小</span>
-            <div id="map-picker" class="map-picker" role="group" aria-label="地图大小"></div>
-          </div>
-          <div class="settings-group">
             <span class="settings-label">初始血量</span>
             <div class="hp-control">
               <button id="btn-hp-minus" class="hp-step" type="button" aria-label="减少初始血量">−</button>
               <input id="hp-input" class="hp-input" type="number" inputmode="numeric" min="1" max="10" step="1" value="5" autocomplete="off" aria-label="初始血量（1 到 10）" />
               <button id="btn-hp-plus" class="hp-step" type="button" aria-label="增加初始血量">＋</button>
             </div>
+          </div>
+          <div class="settings-group">
+            <span class="settings-label">地图选择</span>
+            <div id="map-source-picker" class="map-type-picker" role="group" aria-label="地图选择"></div>
+          </div>
+          <div id="map-type-group" class="settings-group">
+            <span class="settings-label">地图类型</span>
+            <div id="map-type-picker" class="map-type-picker" role="group" aria-label="地图类型"></div>
+          </div>
+          <div id="map-size-group" class="settings-group">
+            <span class="settings-label">地图大小</span>
+            <div id="map-picker" class="map-picker" role="group" aria-label="地图大小"></div>
+          </div>
+          <div id="custom-map-group" class="settings-group hidden">
+            <span class="settings-label">地图列表</span>
+            <div id="custom-map-picker" class="map-picker" role="group" aria-label="地图列表"></div>
+            <p id="custom-map-empty" class="settings-hint hidden">还没有自定义地图，请把地图文件放进 data/maps/ 并重启服务器。</p>
           </div>
         </div>
       </aside>
