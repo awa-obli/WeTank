@@ -292,6 +292,7 @@ function buildCustomMap(record, source = '') {
     cell: maze.cell,
     worldW: maze.worldW,
     worldH: maze.worldH,
+    colors: maze.colors,
     rects: maze.rects,
     freeSpace,
     source,
@@ -688,6 +689,7 @@ class Room {
         wallsV: this.maze.wallsV || null,
         wallsH: this.maze.wallsH || null,
         rects: this.maze.rects,
+        colors: this.maze.colors || { ...mapCore.DEFAULT_MAP_COLORS },
         cell: CELL,
         cols: this.cols,
         rows: this.rows,
@@ -791,7 +793,12 @@ class Room {
       this.rows = custom.rows;
       this.worldW = custom.worldW;
       this.worldH = custom.worldH;
-      this.maze = { wallsV: null, wallsH: null, rects: custom.rects };
+      this.maze = {
+        wallsV: null,
+        wallsH: null,
+        rects: custom.rects,
+        colors: custom.colors,
+      };
       // 自定义图整场比赛不变，加载时算好的可达区域直接复用。
       this.freeSpace = custom.freeSpace;
     } else {
@@ -806,7 +813,12 @@ class Room {
         cell: CELL,
         wallThick: WALL_THICK,
       });
-      this.maze = { wallsV: map.wallsV, wallsH: map.wallsH, rects: map.rects };
+      this.maze = {
+        wallsV: map.wallsV,
+        wallsH: map.wallsH,
+        rects: map.rects,
+        colors: { ...mapCore.DEFAULT_MAP_COLORS },
+      };
     }
     this.bullets = [];
     this.items = [];

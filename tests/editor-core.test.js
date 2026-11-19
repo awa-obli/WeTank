@@ -9,7 +9,8 @@
 //   6. 视图：适应窗口、坐标往返、以光标为中心缩放；
 //   7. 历史：撤销/重做、100 步上限、撤销后提交会截断重做；
 //   8. 导出/导入：角度精度、状态往返、非法墙被过滤；
-//   9. 与服务端一致：编辑器预览的可用出生点数量 == buildCustomMap 的结果。
+//   9. 配色：默认值、十六进制归一化、历史快照、预设合法；
+//   10. 与服务端一致：编辑器预览的可用出生点数量 == buildCustomMap 的结果。
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -366,6 +367,61 @@ test('导入：缺字段的墙被过滤，角度归一化', () => {
   assert.equal(state.walls.length, 1);
   close(state.walls[0].angle, 10 * DEG, 1e-12);
   assert.equal(editor.recordToState(null), null);
+});
+
+test('配色：导出/导入往返，缺省回退默认色，历史快照包含颜色', () => {
+  assert.deepEqual(editor.DEFAULT_COLORS, mapCore.DEFAULT_MAP_COLORS);
+
+  const state = editor.createState();
+  assert.deepEqual(state.colors, editor.DEFAULT_COLORS);
+
+  state.name = '配色往返';
+  state.colors = { wall: '#abc', floor: '#123456' };
+  state.walls = [{ cx: 100, cy: 100, hw: 10, hh: 5, angle: 0 }];
+  const record = editor.stateToRecord(state, { updatedAt: false });
+  assert.deepEqual(record.colors, { wall: '#AABBCC', floor: '#123456' });
+  assert.equal(record.version, 1, '增加可选配色不升版本，旧服务端仍能读');
+
+  const back = editor.recordToState(record);
+  assert.deepEqual(back.colors, record.colors);
+
+  const missing = editor.recordToState({ name: '旧图', cols: 9, rows: 6, walls: [] });
+  assert.deepEqual(missing.colors, editor.DEFAULT_COLORS);
+  assert.deepEqual(
+    editor.stateToRecord({ name: '缺配色', cols: 9, rows: 6, walls: [] }, { updatedAt: false }).colors,
+    editor.DEFAULT_COLORS,
+    '没有 colors 的旧状态导出时补默认色'
+  );
+
+  const history = editor.createHistory();
+  history.reset(editor.createState());
+  const next = editor.cloneState(editor.createState());
+  next.colors = { wall: '#112233', floor: '#445566' };
+  history.commit(next);
+  assert.deepEqual(history.undo().colors, editor.DEFAULT_COLORS);
+  assert.deepEqual(history.redo().colors, { wall: '#112233', floor: '#445566' });
+});
+
+test('预设配色：四组、墙地不撞色、经典组等于默认色', () => {
+  assert.equal(editor.COLOR_PRESETS.length, 4);
+  assert.deepEqual(editor.COLOR_PRESETS[0], {
+    key: 'classic',
+    name: '经典',
+    wall: editor.DEFAULT_WALL_COLOR,
+    floor: editor.DEFAULT_FLOOR_COLOR,
+  });
+  for (const preset of editor.COLOR_PRESETS) {
+    assert.equal(editor.normalizeColor(preset.wall), preset.wall, `${preset.key} 墙色需已归一化`);
+    assert.equal(editor.normalizeColor(preset.floor), preset.floor, `${preset.key} 地板色需已归一化`);
+    assert.ok(
+      mapCore.colorDistance(preset.wall, preset.floor) >= 30,
+      `${preset.key} 的墙色和地板色太接近`
+    );
+  }
+  assert.deepEqual(editor.normalizeColors({ wall: '#abc' }), {
+    wall: '#AABBCC',
+    floor: editor.DEFAULT_FLOOR_COLOR,
+  });
 });
 
 // ---------- 与服务端一致 ----------

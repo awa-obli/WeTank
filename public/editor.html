@@ -89,6 +89,22 @@
     </section>
 
     <section class="ed-panel">
+      <h2 class="ed-panel-title">配色</h2>
+      <div class="ed-color-row">
+        <span class="ed-color-name">地板</span>
+        <input id="ed-floor-color" class="ed-color-picker" type="color" value="#1B4B43" aria-label="地板颜色" />
+        <input id="ed-floor-hex" class="ed-color-hex" type="text" value="#1B4B43" maxlength="7" autocomplete="off" spellcheck="false" aria-label="地板颜色十六进制" />
+      </div>
+      <div class="ed-color-row">
+        <span class="ed-color-name">墙壁</span>
+        <input id="ed-wall-color" class="ed-color-picker" type="color" value="#06110F" aria-label="墙壁颜色" />
+        <input id="ed-wall-hex" class="ed-color-hex" type="text" value="#06110F" maxlength="7" autocomplete="off" spellcheck="false" aria-label="墙壁颜色十六进制" />
+      </div>
+      <div id="ed-color-presets" class="ed-color-presets" aria-label="预设配色"></div>
+      <button id="ed-colors-reset" class="ed-text-btn ed-colors-reset" type="button">恢复默认配色</button>
+    </section>
+
+    <section class="ed-panel">
       <h2 class="ed-panel-title">预览</h2>
       <label class="ed-check">
         <input id="ed-toggle-reach" type="checkbox" />

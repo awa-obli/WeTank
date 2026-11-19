@@ -51,6 +51,12 @@
     toggleReach: $('ed-toggle-reach'),
     toggleTank: $('ed-toggle-tank'),
     toggleGame: $('ed-toggle-game'),
+    floorColor: $('ed-floor-color'),
+    floorHex: $('ed-floor-hex'),
+    wallColor: $('ed-wall-color'),
+    wallHex: $('ed-wall-hex'),
+    colorPresets: $('ed-color-presets'),
+    colorsReset: $('ed-colors-reset'),
     emptyHint: $('ed-empty-hint'),
     legend: $('ed-legend'),
     coords: $('ed-coords'),
@@ -179,6 +185,95 @@
     return snapBypass() ? 0 : grid;
   }
 
+  // ---------- 配色 ----------
+  // 编辑器的辅助线（网格 / 出生点 / 坦克参考）跟着地板亮度换深色或浅色，
+  // 否则浅色地板上原来的半透明白线会直接消失。
+  function isLightColor(hex) {
+    return M.colorLuminance(hex) > 0.45;
+  }
+
+  function contrastInk(hex, alpha) {
+    return isLightColor(hex)
+      ? `rgba(6, 17, 15, ${alpha})`
+      : `rgba(242, 251, 249, ${alpha})`;
+  }
+
+  function floorInk(alpha) {
+    return contrastInk(state.colors.floor, alpha);
+  }
+
+  function syncColorInputs() {
+    const active = document.activeElement;
+    // 正在输入的十六进制框不要被归一化回写打断（用户可能刚敲到 #1B4）。
+    if (active !== els.floorHex) els.floorHex.value = state.colors.floor;
+    if (active !== els.wallHex) els.wallHex.value = state.colors.wall;
+    els.floorColor.value = state.colors.floor;
+    els.wallColor.value = state.colors.wall;
+  }
+
+  /**
+   * 改一路颜色并立即预览，但不提交历史。
+   * 取色器拖动 / 十六进制输入会连续触发；等 change（松手/失焦）再统一提交一次，
+   * 避免一次拖动往撤销栈里塞几十条记录。
+   */
+  function setMapColor(key, value) {
+    const color = E.normalizeColor(value);
+    if (!color || (key !== 'wall' && key !== 'floor')) return false;
+    if (state.colors[key] === color) return false;
+    state.colors = { ...state.colors, [key]: color };
+    syncColorInputs();
+    updateValidation();
+    render();
+    scheduleSave();
+    return true;
+  }
+
+  function commitColorChange() {
+    if (history.commit(state)) updateHistoryButtons();
+  }
+
+  function applyColorPreset(key) {
+    const preset = E.COLOR_PRESETS.find((p) => p.key === key);
+    if (!preset) return;
+    if (state.colors.wall === preset.wall && state.colors.floor === preset.floor) {
+      showToast(`已经是「${preset.name}」配色`);
+      return;
+    }
+    state.colors = { wall: preset.wall, floor: preset.floor };
+    syncColorInputs();
+    updateValidation();
+    render();
+    history.commit(state);
+    updateHistoryButtons();
+    scheduleSave();
+    showToast(`已应用「${preset.name}」配色`);
+  }
+
+  function resetColors() {
+    if (state.colors.wall === E.DEFAULT_WALL_COLOR && state.colors.floor === E.DEFAULT_FLOOR_COLOR) {
+      showToast('已经是默认配色');
+      return;
+    }
+    state.colors = { ...E.DEFAULT_COLORS };
+    syncColorInputs();
+    updateValidation();
+    render();
+    history.commit(state);
+    updateHistoryButtons();
+    scheduleSave();
+    showToast('已恢复默认配色');
+  }
+
+  function fillColorPresets() {
+    if (!els.colorPresets) return;
+    els.colorPresets.innerHTML = E.COLOR_PRESETS.map((preset) => (
+      `<button class="ed-chip" type="button" data-color-preset="${preset.key}" `
+      + `title="墙壁 ${preset.wall} · 地板 ${preset.floor}">`
+      + `<i class="ed-swatch" style="background:${preset.floor};box-shadow:inset 0 0 0 2px ${preset.wall}"></i>`
+      + `${preset.name}</button>`
+    )).join('');
+  }
+
   function worldSizeNow() {
     return E.worldSize(state);
   }
@@ -213,6 +308,7 @@
     let rowOptions = '';
     for (let r = E.MIN_ROWS; r <= E.MAX_ROWS; r++) rowOptions += `<option value="${r}">${r}</option>`;
     els.rows.innerHTML = rowOptions;
+    fillColorPresets();
   }
 
   // ---------- 同步界面 ----------
@@ -226,6 +322,7 @@
     els.toggleReach.checked = showReach;
     els.toggleTank.checked = showTank;
     els.toggleGame.checked = gameView;
+    syncColorInputs();
     els.statWalls.textContent = String(state.walls.length);
     els.statSize.textContent = `${state.cols}×${state.rows} 格 · ${state.cols * E.CELL}×${state.rows * E.CELL} px`;
     els.emptyHint.classList.toggle('hidden', state.walls.length > 0 || gameView);
@@ -309,8 +406,8 @@
     renderIssues(els.warnings, warnings, 'warning');
     if (ok) {
       els.validNote.textContent = warnings.length
-        ? '几何合法，可以导出；上面只是提示。'
-        : '几何合法，可以导出。';
+        ? '地图合法，可以导出；上面只是提示。'
+        : '地图合法，可以导出。';
       els.validNote.className = 'ed-hint';
     } else {
       els.validNote.textContent = '修正上面的错误后才能导出。';
@@ -490,7 +587,7 @@
     labels = [];
     const size = E.worldSize(state);
     ctx.setTransform(dpr * view.scale, 0, 0, dpr * view.scale, dpr * view.ox, dpr * view.oy);
-    ctx.fillStyle = '#1B4B43';
+    ctx.fillStyle = state.colors.floor;
     ctx.fillRect(0, 0, size.width, size.height);
 
     if (!gameView) drawGrid(size);
@@ -515,7 +612,7 @@
     const s = view.scale;
     ctx.save();
     ctx.lineWidth = 1 / s;
-    ctx.strokeStyle = 'rgba(242, 251, 249, 0.09)';
+    ctx.strokeStyle = floorInk(0.09);
     ctx.beginPath();
     for (let x = 0; x <= size.width + 0.01; x += E.CELL) {
       ctx.moveTo(x, 0);
@@ -532,7 +629,7 @@
     const spacing = s * grid;
     if (grid > 0 && grid < E.CELL && spacing >= 1.5) {
       const alpha = Math.min(0.05, Math.max(0.014, spacing * 0.0085));
-      ctx.strokeStyle = `rgba(242, 251, 249, ${alpha.toFixed(3)})`;
+      ctx.strokeStyle = floorInk(alpha.toFixed(3));
       ctx.beginPath();
       for (let x = grid; x < size.width; x += grid) {
         if (x % E.CELL === 0) continue;
@@ -574,10 +671,10 @@
       ctx.save();
       ctx.translate(wall.cx, wall.cy);
       ctx.rotate(wall.angle);
-      ctx.fillStyle = '#06110F';
+      ctx.fillStyle = state.colors.wall;
       ctx.fillRect(-wall.hw, -wall.hh, wall.hw * 2, wall.hh * 2);
       if (!gameView) {
-        ctx.strokeStyle = 'rgba(143, 189, 182, 0.22)';
+        ctx.strokeStyle = contrastInk(state.colors.wall, 0.22);
         ctx.lineWidth = 1 / s;
         ctx.strokeRect(-wall.hw, -wall.hh, wall.hw * 2, wall.hh * 2);
       }
@@ -586,11 +683,11 @@
   }
 
   function drawBorder(size) {
-    ctx.strokeStyle = '#06110F';
+    ctx.strokeStyle = state.colors.wall;
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, size.width - 8, size.height - 8);
     if (!gameView) {
-      ctx.strokeStyle = 'rgba(143, 189, 182, 0.28)';
+      ctx.strokeStyle = floorInk(0.28);
       ctx.lineWidth = 1 / view.scale;
       ctx.strokeRect(0, 0, size.width, size.height);
     }
@@ -602,7 +699,7 @@
     if (!cells || cells.length === 0) return;
     const half = 1.3 / view.scale;
     ctx.save();
-    ctx.fillStyle = 'rgba(242, 251, 249, 0.42)';
+    ctx.fillStyle = floorInk(0.42);
     for (const c of cells) {
       ctx.fillRect(c.x - half, c.y - half, half * 2, half * 2);
     }
@@ -696,9 +793,9 @@
     ctx.save();
     ctx.beginPath();
     ctx.arc(p.x, p.y, TANK_RADIUS, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(242, 251, 249, 0.10)';
+    ctx.fillStyle = floorInk(0.10);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(242, 251, 249, 0.55)';
+    ctx.strokeStyle = floorInk(0.55);
     ctx.lineWidth = 1 / s;
     ctx.setLineDash([3 / s, 3 / s]);
     ctx.stroke();
@@ -708,7 +805,7 @@
     ctx.lineTo(p.x + TANK_RADIUS, p.y);
     ctx.moveTo(p.x, p.y - TANK_RADIUS);
     ctx.lineTo(p.x, p.y + TANK_RADIUS);
-    ctx.strokeStyle = 'rgba(242, 251, 249, 0.28)';
+    ctx.strokeStyle = floorInk(0.28);
     ctx.stroke();
     ctx.restore();
   }
@@ -1779,6 +1876,55 @@
       if (!preset) return;
       applyMapSize(preset.cols, preset.rows);
     });
+
+    // 配色
+    function bindColorPicker(picker, hexInput, key) {
+      picker.addEventListener('input', () => {
+        setMapColor(key, picker.value);
+      });
+      picker.addEventListener('change', () => {
+        setMapColor(key, picker.value);
+        commitColorChange();
+        syncColorInputs();
+      });
+      hexInput.addEventListener('input', () => {
+        const color = E.normalizeColor(hexInput.value);
+        if (color) setMapColor(key, color);
+      });
+      hexInput.addEventListener('change', () => {
+        const color = E.normalizeColor(hexInput.value);
+        if (!color) {
+          syncColorInputs();
+          showToast('颜色格式应为 #RRGGBB');
+          return;
+        }
+        hexInput.value = color;
+        setMapColor(key, color);
+        commitColorChange();
+      });
+      hexInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          hexInput.blur();
+        }
+      });
+      hexInput.addEventListener('blur', () => {
+        const color = E.normalizeColor(hexInput.value);
+        if (!color) {
+          syncColorInputs();
+          return;
+        }
+        hexInput.value = color;
+      });
+    }
+    bindColorPicker(els.floorColor, els.floorHex, 'floor');
+    bindColorPicker(els.wallColor, els.wallHex, 'wall');
+    els.colorPresets.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-color-preset]');
+      if (!btn) return;
+      applyColorPreset(btn.dataset.colorPreset);
+    });
+    els.colorsReset.addEventListener('click', resetColors);
 
     // 预览开关
     els.toggleReach.addEventListener('change', () => {

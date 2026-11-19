@@ -225,6 +225,86 @@ test('validateMapRecord：合法记录、警告和错误', () => {
   assert.ok(outside.warnings.some((w) => w.includes('地图外')));
 });
 
+test('配色：缺省用默认值，支持 #RGB / #RRGGBB 归一化，非法值报错', () => {
+  const valid = {
+    format: 'tank-map',
+    version: 1,
+    name: '配色测试',
+    cols: 12,
+    rows: 8,
+    cell: 80,
+    walls: [],
+  };
+
+  const plain = mapCore.validateMapRecord(valid);
+  assert.equal(plain.ok, true);
+  assert.deepEqual(plain.map.colors, mapCore.DEFAULT_MAP_COLORS);
+
+  const custom = mapCore.validateMapRecord({
+    ...valid,
+    colors: { wall: '#abc', floor: '1b4b43' },
+  });
+  assert.equal(custom.ok, true);
+  assert.deepEqual(custom.map.colors, { wall: '#AABBCC', floor: '#1B4B43' });
+
+  const badColor = mapCore.validateMapRecord({
+    ...valid,
+    colors: { wall: 'red', floor: '#12345' },
+  });
+  assert.equal(badColor.ok, false);
+  assert.ok(badColor.errors.some((e) => e.includes('墙体颜色')));
+  assert.ok(badColor.errors.some((e) => e.includes('地板颜色')));
+
+  const badShape = mapCore.validateMapRecord({ ...valid, colors: '#123456' });
+  assert.equal(badShape.ok, false);
+  assert.ok(badShape.errors.some((e) => e.includes('colors')));
+
+  const close = mapCore.validateMapRecord({
+    ...valid,
+    colors: { wall: '#1B4B43', floor: '#1B4B43' },
+  });
+  assert.equal(close.ok, true, '颜色太接近只警告，不阻止导出');
+  assert.ok(close.warnings.some((w) => w.includes('太接近')));
+
+  const darkFloor = mapCore.validateMapRecord({
+    ...valid,
+    colors: { wall: '#FFFFFF', floor: '#000000' },
+  });
+  assert.equal(darkFloor.ok, true);
+  assert.ok(darkFloor.warnings.some((w) => w.includes('暗黑模式')));
+
+  assert.equal(mapCore.normalizeColor('#abc'), '#AABBCC');
+  assert.equal(mapCore.normalizeColor('1b4b43'), '#1B4B43');
+  assert.equal(mapCore.normalizeColor('#12345'), null);
+  assert.equal(mapCore.normalizeColor('rgba(0,0,0,0.5)'), null);
+  assert.equal(mapCore.normalizeColor(null), null);
+});
+
+test('recordToMaze：默认配色和自定义配色都会带到 maze 上', () => {
+  const base = {
+    format: 'tank-map',
+    version: 1,
+    name: '配色地图',
+    cols: 9,
+    rows: 6,
+    cell: 80,
+    walls: [],
+  };
+  const plain = mapCore.validateMapRecord(base).map;
+  assert.deepEqual(mapCore.recordToMaze(plain).colors, mapCore.DEFAULT_MAP_COLORS);
+
+  const custom = mapCore.validateMapRecord({
+    ...base,
+    colors: { wall: '#102030', floor: '#E0D0B0' },
+  }).map;
+  assert.deepEqual(mapCore.recordToMaze(custom).colors, {
+    wall: '#102030',
+    floor: '#E0D0B0',
+  });
+  // 未经校验的旧 map 对象也要能兜底
+  assert.deepEqual(mapCore.recordToMaze({ ...plain, colors: undefined }).colors, mapCore.DEFAULT_MAP_COLORS);
+});
+
 test('recordToMaze：补外边界、尺寸正确、不生成 wallsV/wallsH', () => {
   const map = mapCore.validateMapRecord({
     format: 'tank-map',

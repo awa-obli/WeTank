@@ -1902,13 +1902,50 @@
   }
 
   // ---------- Canvas 绘制 ----------
+  // 地图配色由服务端随 game_start 的 maze 下发；缺字段/旧服务端时回退到改版前的固定色。
+  const DEFAULT_WALL_COLOR = '#06110F';
+  const DEFAULT_FLOOR_COLOR = '#1B4B43';
+  const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
+  function safeMapColor(value, fallback) {
+    return typeof value === 'string' && HEX_COLOR_PATTERN.test(value) ? value : fallback;
+  }
+
+  function mapColors() {
+    const raw = maze && maze.colors && typeof maze.colors === 'object' ? maze.colors : null;
+    return {
+      wall: safeMapColor(raw && raw.wall, DEFAULT_WALL_COLOR),
+      floor: safeMapColor(raw && raw.floor, DEFAULT_FLOOR_COLOR),
+    };
+  }
+
+  // 昵称颜色跟着地板走：浅色地板用黑字，深色地板用白字。
+  // 暗黑模式下墙体统一画成纯黑，昵称仍然按地板判断，避免浅色图整片看不清。
+  // 亮度公式与 map-core.colorLuminance 一致（WCAG 相对亮度）。
+  function hexLuminance(value) {
+    if (typeof value !== 'string' || !HEX_COLOR_PATTERN.test(value)) return 0;
+    const channels = [
+      parseInt(value.slice(1, 3), 16) / 255,
+      parseInt(value.slice(3, 5), 16) / 255,
+      parseInt(value.slice(5, 7), 16) / 255,
+    ].map((v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  }
+
+  function labelTextColor() {
+    return hexLuminance(mapColors().floor) > 0.45 ? '#06110F' : '#F2FBF9';
+  }
+
   // 墙体统一按服务端下发的 rects 画：每面墙都是"中心 + 半宽高 + 角度"，
   // 旋转矩形在 ctx 里先 translate 再 rotate 即可。外边界矩形带 border 标记，
   // 这里跳过它们，继续用原来的 strokeRect 画边框，默认地图视觉完全不变。
   function drawMaze() {
     if (!maze) return;
     const rects = Array.isArray(maze.rects) ? maze.rects : [];
-    ctx.fillStyle = '#06110F';
+    const colors = mapColors();
+    // 暗黑模式下墙体只用纯黑：自定义墙色只在亮处展示，避免视野边缘露出彩色碎片。
+    const wallColor = isDarkMode() && !spectating ? '#000000' : colors.wall;
+    ctx.fillStyle = wallColor;
 
     for (let i = 0; i < rects.length; i++) {
       const rect = rects[i];
@@ -1921,7 +1958,7 @@
       ctx.restore();
     }
     // 外边框仍用原来的 strokeRect 画，和默认地图保持完全一致的视觉。
-    ctx.strokeStyle = '#06110F';
+    ctx.strokeStyle = wallColor;
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, worldW - 8, worldH - 8);
   }
@@ -2033,7 +2070,14 @@
     ctx.save();
     // 自己隐身时，自己的名字和血条也跟着车身一起半透明
     if (t.invisible && t.id === myId) ctx.globalAlpha *= SELF_INVISIBLE_ALPHA;
-    ctx.fillStyle = '#F2FBF9';
+    const textColor = labelTextColor();
+    ctx.fillStyle = textColor;
+    // 名字可能压到墙上：用相反色描一圈细边，浅色地板和深色墙都能看清。
+    ctx.strokeStyle = textColor === '#06110F'
+      ? 'rgba(242, 251, 249, 0.85)'
+      : 'rgba(6, 17, 15, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
     ctx.font = '600 13px Inter, sans-serif';
     ctx.textAlign = 'center';
     // 血条紧贴车身上沿，名字再往上一点。坦克可以贴着地图边缘移动，
@@ -2045,6 +2089,7 @@
     const textWidth = ctx.measureText(t.name).width;
     const labelX = clampNum(t.x, textWidth / 2 + LABEL_PAD, worldW - textWidth / 2 - LABEL_PAD);
     const labelY = clampNum(belowLabel ? t.y + 40 : t.y - 29, LABEL_TOP_PAD, worldH - LABEL_PAD);
+    ctx.strokeText(t.name, labelX, labelY);
     ctx.fillText(t.name, labelX, labelY);
     ctx.restore();
   }
@@ -2767,8 +2812,6 @@
   //     视野边界、墙角遮挡和主画面完全一致；自己最后画在黑幕之上，永不被遮。
   // 观战者没有自己的坦克，按"看全图"处理（主画面本来就不套黑幕）。
   const MINIMAP_PAD = 6;             // 地图四周留白（小地图像素）
-  const MINIMAP_FLOOR = '#1B4B43';   // 与主画面地板同色
-  const MINIMAP_WALL = '#06110F';    // 与主画面墙体同色
   const MINIMAP_BG = '#06110F';      // 地图外与暗黑遮罩同色：暗黑模式下图外和黑幕无缝衔接
   const MINIMAP_DOT_MIN = 6;         // 玩家圆点最小半径，小地图缩小时也不会踩不到
   const MINIMAP_DOT_SCALE = 1.25;    // 圆点相对坦克实际半径的放大倍数：小地图上比车身略大更好认
@@ -2792,10 +2835,10 @@
   // 地图底与墙体：服务端下发的 rects 和碰撞、视野射线用的是同一套矩形；
   // 外围边框矩形的中心在世界边界上、半宽超出地图，所以先裁到地图矩形再画。
   // 墙体可能带任意旋转角度，这里按 layout 等比缩放后做 translate/rotate。
-  function drawMinimapWalls(c, layout) {
+  function drawMinimapWalls(c, layout, wallColor) {
     if (!maze || !Array.isArray(maze.rects)) return;
     const scale = layout.scale;
-    c.fillStyle = MINIMAP_WALL;
+    c.fillStyle = wallColor;
     for (const rect of maze.rects) {
       if (!rect || !(rect.hw > 0) || !(rect.hh > 0)) continue;
       const angle = Number.isFinite(rect.angle) ? rect.angle : 0;
@@ -2918,12 +2961,13 @@
     // 暗黑模式下自己阵亡 = 没有视野：主画面是全黑，小地图同样保持空白（CSS 底色）。
     if (dark && (!self || !self.alive)) return;
     const layout = TankMinimap.computeLayout(worldW, worldH, width, height, MINIMAP_PAD);
+    const colors = mapColors();
 
     // 整块画布先铺地图外的深色（也和暗黑遮罩同色），再铺地图地板；
     // 这样暗黑模式下图外留白和大片黑幕看起来是连成一片的。
     c.fillStyle = MINIMAP_BG;
     c.fillRect(0, 0, width, height);
-    c.fillStyle = MINIMAP_FLOOR;
+    c.fillStyle = colors.floor;
     c.fillRect(layout.x, layout.y, layout.w, layout.h);
 
     // 墙体与目标压在地图矩形内（外围边框矩形会超出世界，必须裁掉）。
@@ -2931,7 +2975,7 @@
     c.beginPath();
     c.rect(layout.x, layout.y, layout.w, layout.h);
     c.clip();
-    drawMinimapWalls(c, layout);
+    drawMinimapWalls(c, layout, dark ? '#000000' : colors.wall);
     drawMinimapObjectives(c, layout);
     c.restore();
 
@@ -3065,7 +3109,7 @@
     ctx.setTransform(camera.scale, 0, 0, camera.scale, camera.tx, camera.ty);
 
     // 地板只铺世界矩形：全图视野装下非 3:2 地图时，地图外的部分保持上面的深色底。
-    ctx.fillStyle = '#1B4B43';
+    ctx.fillStyle = mapColors().floor;
     ctx.fillRect(0, 0, worldW, worldH);
 
     drawCapturePoint(); // 压在地板之上、迷宫墙之下：墙体挡住的那一截会被墙盖住

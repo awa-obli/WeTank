@@ -52,6 +52,20 @@ test('编辑器工具按钮与快捷键使用的工具名一致', () => {
   }
 });
 
+test('编辑器提供墙壁 / 地板配色与预设', () => {
+  const html = read('editor.html');
+  const js = read('editor.js');
+  assert.match(html, /id="ed-floor-color"/);
+  assert.match(html, /id="ed-floor-hex"/);
+  assert.match(html, /id="ed-wall-color"/);
+  assert.match(html, /id="ed-wall-hex"/);
+  assert.match(html, /id="ed-color-presets"/);
+  assert.match(html, /id="ed-colors-reset"/);
+  assert.match(read('editor-core.js'), /COLOR_PRESETS/);
+  assert.match(js, /bindColorPicker/);
+  assert.match(js, /applyColorPreset/);
+});
+
 test('首页首屏提供地图编辑器入口', () => {
   const html = read('index.html');
   // 只截首屏，避免大厅/房间列表里的链接混进来把断言蒙混过去

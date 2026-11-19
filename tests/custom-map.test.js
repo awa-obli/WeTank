@@ -118,6 +118,7 @@ test('registerCustomMap：合法图展开为 rects，并出现在自定义地图
     assert.equal(map.worldH, 640);
     assert.equal(map.rects.length, 6, '2 面墙 + 4 条外边界');
     assert.ok(map.freeSpace.spots.length > 10);
+    assert.deepEqual(map.colors, mapCore.DEFAULT_MAP_COLORS, '旧图没有 colors 时用默认配色');
 
     assert.deepEqual(getCustomMapList(), [{
       key: 'custom:旋转测试图',
@@ -197,10 +198,48 @@ test('房间选中自定义地图：尺寸/墙体/出生点/game_start 全部正
     });
     assert.equal(start.maze.wallsV, null);
     assert.equal(start.maze.rects.length, 6);
+    assert.deepEqual(start.maze.colors, mapCore.DEFAULT_MAP_COLORS);
     assert.equal(start.worldW, 960);
   } finally {
     room.stopTicking();
     clearCustomMaps();
+  }
+});
+
+test('自定义配色随地图加载，并原样下发到 game_start', () => {
+  clearCustomMaps();
+  const record = {
+    ...sampleRecord(),
+    name: '配色测试图',
+    colors: { wall: '#102030', floor: '#E0D0B0' },
+  };
+  const map = registerCustomMap(record, 'colors.json');
+  const { room, sockets } = makeRoom(2);
+  selectCustomMap(room, map.key);
+  try {
+    assert.deepEqual(map.colors, { wall: '#102030', floor: '#E0D0B0' });
+
+    assert.equal(room.startMatch(), true);
+    assert.deepEqual(room.maze.colors, { wall: '#102030', floor: '#E0D0B0' });
+
+    const start = sockets[0].messages.find((m) => m.type === 'game_start');
+    assert.ok(start, '应广播 game_start');
+    assert.deepEqual(start.maze.colors, { wall: '#102030', floor: '#E0D0B0' });
+  } finally {
+    room.stopTicking();
+    clearCustomMaps();
+  }
+});
+
+test('自动生成的地图也下发默认配色', () => {
+  const { room, sockets } = makeRoom(2);
+  try {
+    assert.equal(room.startMatch(), true);
+    const start = sockets[0].messages.find((m) => m.type === 'game_start');
+    assert.ok(start, '应广播 game_start');
+    assert.deepEqual(start.maze.colors, mapCore.DEFAULT_MAP_COLORS);
+  } finally {
+    room.stopTicking();
   }
 });
 

@@ -9,7 +9,7 @@
  *   - 命中检测、8 个缩放手柄、旋转
  *   - 缩放视图的坐标换算
  *   - 撤销/重做快照
- *   - 编辑器状态 ⇄ 地图 JSON 记录
+ *   - 编辑器状态 ⇄ 地图 JSON 记录（含墙壁 / 地板配色与预设）
  *
  * 刻意不碰 DOM / Canvas / localStorage：这样 Node 单测可以直接 require 它，
  * editor.js 只负责事件和绘制。几何的最终裁决仍然在 map-core.js（净空 / 可达），
@@ -50,6 +50,23 @@
   const MAP_FORMAT = 'tank-map';
   const MAP_VERSION = 1;
 
+  // 默认配色与 map-core 保持一致；两边各存一份是为了 editor-core 能独立 require，
+  // tests/editor-core.test.js 会断言两处默认值和预设都合法且不漂移。
+  const DEFAULT_WALL_COLOR = '#06110F';
+  const DEFAULT_FLOOR_COLOR = '#1B4B43';
+  const DEFAULT_COLORS = Object.freeze({
+    wall: DEFAULT_WALL_COLOR,
+    floor: DEFAULT_FLOOR_COLOR,
+  });
+  // 预设只改变颜色，不改变几何；每组的墙/地板都拉开足够距离，避免墙贴在地板上看不清。
+  const COLOR_PRESETS = Object.freeze([
+    { key: 'classic', name: '经典', wall: '#06110F', floor: '#1B4B43' },
+    { key: 'desert', name: '沙漠', wall: '#4A3218', floor: '#D9B26A' },
+    { key: 'snow', name: '雪原', wall: '#2A3F52', floor: '#E6EFF3' },
+    { key: 'dusk', name: '暮色', wall: '#1B1230', floor: '#5B4A7A' },
+  ]);
+  const COLOR_PATTERN = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
   const HANDLE_SIGNS = {
     n: [0, -1],
     ne: [1, -1],
@@ -73,6 +90,35 @@
   function roundTo(v, digits) {
     const p = Math.pow(10, digits);
     return Math.round(v * p) / p;
+  }
+
+  // ---------- 配色 ----------
+
+  /** #abc / abc / #AABBCC → #AABBCC；非法返回 null。 */
+  function normalizeColor(value) {
+    if (typeof value !== 'string') return null;
+    const match = COLOR_PATTERN.exec(value.trim());
+    if (!match) return null;
+    let hex = match[1];
+    if (hex.length === 3) {
+      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    return `#${hex.toUpperCase()}`;
+  }
+
+  /** 容错读取一套配色；缺字段/非法值回退默认色，保证编辑器永远有颜色可画。 */
+  function normalizeColors(raw) {
+    const out = { ...DEFAULT_COLORS };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    if (raw.wall != null) {
+      const wall = normalizeColor(raw.wall);
+      if (wall) out.wall = wall;
+    }
+    if (raw.floor != null) {
+      const floor = normalizeColor(raw.floor);
+      if (floor) out.floor = floor;
+    }
+    return out;
   }
 
   function normalizeAngle(angle) {
@@ -463,6 +509,7 @@
       name: typeof opts.name === 'string' ? opts.name : '我的地图',
       cols: clamp(Number(opts.cols) || DEFAULT_COLS, MIN_COLS, MAX_COLS),
       rows: clamp(Number(opts.rows) || DEFAULT_ROWS, MIN_ROWS, MAX_ROWS),
+      colors: normalizeColors(opts.colors),
       walls: [],
     };
   }
@@ -472,6 +519,7 @@
       name: typeof state.name === 'string' ? state.name : '',
       cols: Number(state.cols),
       rows: Number(state.rows),
+      colors: normalizeColors(state.colors),
       walls: (Array.isArray(state.walls) ? state.walls : []).map(cloneWall),
     };
   }
@@ -558,6 +606,7 @@
       cell: CELL,
       cols: state.cols,
       rows: state.rows,
+      colors: normalizeColors(state.colors),
       walls,
     };
     if (opts.updatedAt !== false) {
@@ -585,6 +634,7 @@
       name: typeof record.name === 'string' ? record.name : '',
       cols: Number(record.cols),
       rows: Number(record.rows),
+      colors: normalizeColors(record.colors),
       walls,
     };
   }
@@ -622,12 +672,18 @@
     HISTORY_LIMIT,
     MAP_FORMAT,
     MAP_VERSION,
+    DEFAULT_WALL_COLOR,
+    DEFAULT_FLOOR_COLOR,
+    DEFAULT_COLORS,
+    COLOR_PRESETS,
     HANDLE_IDS,
     MIN_ZOOM,
     MAX_ZOOM,
     clamp,
     roundTo,
     normalizeAngle,
+    normalizeColor,
+    normalizeColors,
     radToDeg,
     degToRad,
     worldSize,

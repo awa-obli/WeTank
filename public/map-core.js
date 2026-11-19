@@ -29,6 +29,20 @@
   const MAP_FORMAT = 'tank-map';
   const MAP_VERSION = 1;
 
+  // 自定义地图的默认配色：和改版前的固定配色完全一致，旧地图/旧客户端看起来不变。
+  const DEFAULT_WALL_COLOR = '#06110F';
+  const DEFAULT_FLOOR_COLOR = '#1B4B43';
+  const DEFAULT_MAP_COLORS = Object.freeze({
+    wall: DEFAULT_WALL_COLOR,
+    floor: DEFAULT_FLOOR_COLOR,
+  });
+  const COLOR_KEYS = ['wall', 'floor'];
+  // 只接受 #RGB / #RRGGBB（# 可省略）。不接受透明色/命名颜色，避免 JSON 里出现
+  // canvas 能吃、但服务端校验和旧客户端都读不懂的颜色。
+  const COLOR_PATTERN = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+  // 墙色和地板色的 RGB 距离小于这个值时，游戏里很难分辨。只警告，不拦截。
+  const COLOR_CLOSE_DISTANCE = 30;
+
   // 墙体帧缓存：角度三角函数和包围圆半径只算一次。
   // 一张图的墙在一回合内是静态的，但可达网格会对同一个矩形调用上万次。
   const frameCache = new WeakMap();
@@ -378,6 +392,61 @@
     return a;
   }
 
+  // ---------- 配色 ----------
+
+  /** 归一化单色：#abc / abc / #AABBCC → #AABBCC；非法返回 null。 */
+  function normalizeColor(value) {
+    if (typeof value !== 'string') return null;
+    const match = COLOR_PATTERN.exec(value.trim());
+    if (!match) return null;
+    let hex = match[1];
+    if (hex.length === 3) {
+      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    return `#${hex.toUpperCase()}`;
+  }
+
+  /** 容错读取配色：缺字段/非法值都回退到默认色，只用于渲染兜底。 */
+  function normalizeMapColors(raw) {
+    const out = { ...DEFAULT_MAP_COLORS };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const key of COLOR_KEYS) {
+      if (raw[key] == null) continue;
+      const color = normalizeColor(raw[key]);
+      if (color) out[key] = color;
+    }
+    return out;
+  }
+
+  function hexChannels(hex) {
+    const color = normalizeColor(hex);
+    if (!color) return null;
+    return [
+      parseInt(color.slice(1, 3), 16),
+      parseInt(color.slice(3, 5), 16),
+      parseInt(color.slice(5, 7), 16),
+    ];
+  }
+
+  /** 两个颜色的 RGB 欧氏距离；任一非法返回 Infinity（视为足够不同）。 */
+  function colorDistance(a, b) {
+    const ca = hexChannels(a);
+    const cb = hexChannels(b);
+    if (!ca || !cb) return Infinity;
+    return Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]);
+  }
+
+  /** WCAG 相对亮度（0–1），编辑器用它决定网格/描边该用深色还是浅色。 */
+  function colorLuminance(value) {
+    const channels = hexChannels(value);
+    if (!channels) return 0;
+    const linear = channels.map((channel) => {
+      const v = channel / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  }
+
   /**
    * 校验一份自定义地图 JSON。
    * 返回 { ok, errors, warnings, map }，map 只在 ok 时有值。
@@ -415,6 +484,34 @@
     const cell = raw.cell == null ? DEFAULT_CELL : Number(raw.cell);
     if (cell !== DEFAULT_CELL) {
       errors.push(`只支持 ${DEFAULT_CELL}px 的格子（当前 ${String(raw.cell)}）`);
+    }
+
+    // 配色是可选的：缺省用默认色，旧地图不需要改文件。给了就必须是合法十六进制，
+    // 否则宁可报错也不静默换成默认色——那样用户会以为自己的配色生效了。
+    const colors = { ...DEFAULT_MAP_COLORS };
+    let colorsValid = true;
+    if (raw.colors != null) {
+      if (typeof raw.colors !== 'object' || Array.isArray(raw.colors)) {
+        errors.push('colors 必须是包含 wall / floor 的对象');
+        colorsValid = false;
+      } else {
+        for (const key of COLOR_KEYS) {
+          if (raw.colors[key] == null) continue;
+          const color = normalizeColor(raw.colors[key]);
+          if (!color) {
+            errors.push(`${key === 'wall' ? '墙体' : '地板'}颜色必须是 #RGB 或 #RRGGBB 格式`);
+            colorsValid = false;
+          } else {
+            colors[key] = color;
+          }
+        }
+      }
+    }
+    if (colorsValid && colorDistance(colors.wall, colors.floor) < COLOR_CLOSE_DISTANCE) {
+      warnings.push('墙体和地板颜色太接近，游戏里可能看不清墙体');
+    }
+    if (colorsValid && colorLuminance(colors.floor) < 0.015) {
+      warnings.push('地板颜色接近纯黑，暗黑模式下视野边界可能不明显');
     }
 
     const walls = [];
@@ -481,6 +578,7 @@
           cell: DEFAULT_CELL,
           cols,
           rows,
+          colors,
           walls,
         }
         : null,
@@ -514,6 +612,7 @@
       wallThick,
       worldW,
       worldH,
+      colors: normalizeMapColors(map.colors),
       rects,
       wallsV: null,
       wallsH: null,
@@ -541,6 +640,13 @@
     MAX_WALLS,
     MAP_FORMAT,
     MAP_VERSION,
+    DEFAULT_WALL_COLOR,
+    DEFAULT_FLOOR_COLOR,
+    DEFAULT_MAP_COLORS,
+    normalizeColor,
+    normalizeMapColors,
+    colorDistance,
+    colorLuminance,
     normalizeAngle,
     circleRectOverlap,
     isCircleClear,
