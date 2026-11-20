@@ -418,3 +418,173 @@ test('切回自动生成后恢复地图类型/大小生成，并记住上次选�
     clearCustomMaps();
   }
 });
+
+// ---------- 团队出生区 ----------
+
+const RED_ZONE = { x: 0, y: 0, w: 320, h: 640 };
+const BLUE_ZONE = { x: 640, y: 0, w: 320, h: 640 };
+
+function teamSpawnRecord(overrides = {}) {
+  return {
+    ...sampleRecord(),
+    name: '团队出生区测试',
+    teamSpawns: {
+      red: [{ ...RED_ZONE }],
+      blue: [{ ...BLUE_ZONE }],
+    },
+    ...overrides,
+  };
+}
+
+function inZone(x, y, zone) {
+  return x >= zone.x && x <= zone.x + zone.w && y >= zone.y && y <= zone.y + zone.h;
+}
+
+function setTeams(room, teams) {
+  room.teamMode = true;
+  for (const [id, team] of Object.entries(teams)) {
+    const p = room.players.get(id);
+    if (p) p.team = team;
+  }
+}
+
+test('buildCustomMap：团队出生区与容量统计随地图一起加载', () => {
+  clearCustomMaps();
+  try {
+    const map = registerCustomMap(teamSpawnRecord(), 'team.json');
+    assert.deepEqual(map.teamSpawns.red, [RED_ZONE]);
+    assert.deepEqual(map.teamSpawns.blue, [BLUE_ZONE]);
+    assert.ok(map.teamSpawnStats);
+    assert.equal(map.teamSpawnStats.red.zones, 1);
+    assert.ok(map.teamSpawnStats.red.usable > 30, '红队区域应能放下满编');
+    assert.ok(map.teamSpawnStats.blue.usable > 30);
+
+    // 没有 teamSpawns 的旧地图：统计为 null，行为不变。
+    const plain = registerCustomMap({ ...sampleRecord(), name: '无出生区' }, 'plain.json');
+    assert.deepEqual(plain.teamSpawns, { red: [], blue: [] });
+    assert.equal(plain.teamSpawnStats, null);
+  } finally {
+    clearCustomMaps();
+  }
+});
+
+test('团队模式：红蓝两队开局分别在各自出生区内', () => {
+  clearCustomMaps();
+  const map = registerCustomMap(teamSpawnRecord(), 'team.json');
+  const { room } = makeRoom(4);
+  selectCustomMap(room, map.key);
+  setTeams(room, { p1: 'red', p2: 'blue', p3: 'red', p4: 'blue' });
+  try {
+    assert.equal(room.startMatch(), true, room.startError);
+    const red = [...room.players.values()].filter((p) => p.team === 'red');
+    const blue = [...room.players.values()].filter((p) => p.team === 'blue');
+    assert.equal(red.length, 2);
+    assert.equal(blue.length, 2);
+    for (const p of red) assert.ok(inZone(p.x, p.y, RED_ZONE), `红队越界: (${p.x}, ${p.y})`);
+    for (const p of blue) assert.ok(inZone(p.x, p.y, BLUE_ZONE), `蓝队越界: (${p.x}, ${p.y})`);
+    // 两队不能抢同一个位置
+    const used = new Set(red.map((p) => `${p.x},${p.y}`));
+    for (const p of blue) assert.ok(!used.has(`${p.x},${p.y}`), `两队出生点重合: (${p.x}, ${p.y})`);
+  } finally {
+    room.stopTicking();
+    clearCustomMaps();
+  }
+});
+
+test('团队模式：复活也在本队出生区内', () => {
+  clearCustomMaps();
+  const map = registerCustomMap(teamSpawnRecord(), 'team.json');
+  const { room } = makeRoom(2);
+  selectCustomMap(room, map.key);
+  setTeams(room, { p1: 'red', p2: 'blue' });
+  try {
+    assert.equal(room.startMatch(), true, room.startError);
+    const red = room.players.get('p1');
+    for (let i = 0; i < 20; i++) {
+      room.respawnPlayer(red);
+      assert.ok(inZone(red.x, red.y, RED_ZONE), `红队复活越界: (${red.x}, ${red.y})`);
+    }
+    const blue = room.players.get('p2');
+    for (let i = 0; i < 20; i++) {
+      room.respawnPlayer(blue);
+      assert.ok(inZone(blue.x, blue.y, BLUE_ZONE), `蓝队复活越界: (${blue.x}, ${blue.y})`);
+    }
+  } finally {
+    room.stopTicking();
+    clearCustomMaps();
+  }
+});
+
+test('团队模式：出生区放不下该队人数时拒绝开局', () => {
+  clearCustomMaps();
+  // 15×15 的角落区域只有 1 个可用采样点（x/y=20），塞不下 2 个红队玩家。
+  const map = registerCustomMap(teamSpawnRecord({
+    name: '挤不下的出生区',
+    teamSpawns: {
+      red: [{ x: 10, y: 10, w: 15, h: 15 }],
+      blue: [{ ...BLUE_ZONE }],
+    },
+  }), 'tiny.json');
+  const { room } = makeRoom(3);
+  selectCustomMap(room, map.key);
+  setTeams(room, { p1: 'red', p2: 'red', p3: 'blue' });
+  try {
+    assert.equal(room.startMatch(), false);
+    assert.match(room.startError, /红队出生区放不下 2 人/);
+    assert.match(room.startError, /可用出生点 1 个/);
+    assert.equal(room.state, 'lobby');
+  } finally {
+    room.stopTicking();
+    clearCustomMaps();
+  }
+});
+
+test('非团队模式忽略出生区；没有设置出生区的团队模式仍然全图随机', () => {
+  clearCustomMaps();
+  const map = registerCustomMap(teamSpawnRecord(), 'team.json');
+  // 非团队：即使地图有出生区也不启用，room.teamSpawns 保持 null。
+  const solo = makeRoom(4).room;
+  selectCustomMap(solo, map.key);
+  try {
+    assert.equal(solo.startMatch(), true, solo.startError);
+    assert.equal(solo.teamSpawns, null);
+    assert.equal(solo.teamSpawnStats, null);
+  } finally {
+    solo.stopTicking();
+  }
+
+  const plain = registerCustomMap({ ...sampleRecord(), name: '没有出生区' }, 'plain.json');
+  const teamRoom = makeRoom(2).room;
+  selectCustomMap(teamRoom, plain.key);
+  setTeams(teamRoom, { p1: 'red', p2: 'blue' });
+  try {
+    assert.equal(teamRoom.startMatch(), true, teamRoom.startError);
+    assert.equal(teamRoom.teamSpawns, null, '没有出生区时不启用分区');
+  } finally {
+    teamRoom.stopTicking();
+    clearCustomMaps();
+  }
+});
+
+test('团队出生区：非法区域在加载阶段就被拒绝', () => {
+  clearCustomMaps();
+  try {
+    assert.throws(
+      () => registerCustomMap({
+        ...teamSpawnRecord(),
+        teamSpawns: { red: [{ x: 900, y: 0, w: 200, h: 100 }] },
+      }, 'bad.json'),
+      /超出地图边界/
+    );
+    assert.throws(
+      () => registerCustomMap({
+        ...teamSpawnRecord(),
+        teamSpawns: { green: [{ x: 0, y: 0, w: 100, h: 100 }] },
+      }, 'bad2.json'),
+      /只支持 red \/ blue/
+    );
+    assert.equal(getCustomMapList().length, 0, '失败的图不应注册');
+  } finally {
+    clearCustomMaps();
+  }
+});

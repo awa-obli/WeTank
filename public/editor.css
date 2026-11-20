@@ -329,6 +329,53 @@ kbd {
 .ed-tool.active .ed-tool-key { background: rgba(6, 17, 15, 0.22); }
 .ed-tool-name { white-space: nowrap; }
 
+/* ---------- 团队出生区 ---------- */
+.ed-thickness-field,
+.ed-zone-options {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(143, 189, 182, 0.25);
+}
+.ed-zone-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .03em;
+}
+.ed-team-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ed-team-chip {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 4px;
+  background: var(--bg);
+  color: var(--muted);
+  border: 2px solid var(--ink);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.ed-team-chip:hover { color: var(--text); border-color: var(--green); }
+.ed-team-chip.active { color: #fff; box-shadow: 2px 2px 0 var(--ink); }
+.ed-team-chip[data-team="red"].active { background: var(--red); }
+.ed-team-chip[data-team="blue"].active { background: var(--blue); }
+.ed-team-dot {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(6, 17, 15, 0.45);
+}
+.ed-team-dot.red { background: var(--red); }
+.ed-team-dot.blue { background: var(--blue); }
+.ed-zone-options .ed-text-btn { margin-top: 8px; }
+
 .ed-text-btn {
   width: 100%;
   margin-top: 10px;
@@ -548,6 +595,8 @@ kbd {
 }
 .ed-swatch.reach { background: rgba(6, 214, 160, 0.75); }
 .ed-swatch.closed { background: rgba(230, 57, 70, 0.75); }
+.ed-swatch.team-red { background: rgba(230, 57, 70, 0.85); }
+.ed-swatch.team-blue { background: rgba(58, 134, 255, 0.9); }
 .ed-swatch.cell {
   width: 6px;
   height: 6px;

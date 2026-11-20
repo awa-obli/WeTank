@@ -211,3 +211,107 @@ test('自定义图：格心全被盖住时复活点也从可达区域取', () =>
   assert.ok(spot, '必须能找到兜底复活点');
   assert.ok(mapCore.isCircleClear(rects, spot.x, spot.y, 15), `复活点压墙: (${spot.x}, ${spot.y})`);
 });
+
+// ---------- 团队出生区约束 ----------
+
+const RED_ZONE = [{ x: 0, y: 0, w: 320, h: 640 }];
+const BLUE_ZONE = [{ x: 640, y: 0, w: 320, h: 640 }];
+
+test('团队出生区：开局出生点全部落进本队区域', () => {
+  const cols = 12;
+  const rows = 8;
+  const rects = customRects(cols, rows, []);
+  const inZone = (spot, zones) => zones.some((z) => (
+    spot.x >= z.x && spot.x <= z.x + z.w && spot.y >= z.y && spot.y <= z.y + z.h
+  ));
+  for (let seed = 1; seed <= 30; seed++) {
+    const red = pickSpawnCells({
+      cols, rows, cell: CELL, count: 5, rects, zones: RED_ZONE, rand: makeRng(seed),
+    });
+    const blue = pickSpawnCells({
+      cols, rows, cell: CELL, count: 5, rects, zones: BLUE_ZONE, rand: makeRng(seed + 100),
+    });
+    assert.equal(red.length, 5);
+    assert.equal(blue.length, 5);
+    for (const spot of red) assert.ok(inZone(spot, RED_ZONE), `红队出生点越界: (${spot.x}, ${spot.y})`);
+    for (const spot of blue) assert.ok(inZone(spot, BLUE_ZONE), `蓝队出生点越界: (${spot.x}, ${spot.y})`);
+  }
+});
+
+test('团队出生区：第二队可以避开第一队已用的点，不会重合', () => {
+  const cols = 12;
+  const rows = 8;
+  const rects = customRects(cols, rows, []);
+  const first = pickSpawnCells({
+    cols, rows, cell: CELL, count: 5, rects, zones: RED_ZONE, rand: makeRng(7),
+  });
+  const second = pickSpawnCells({
+    cols,
+    rows,
+    cell: CELL,
+    count: 5,
+    rects,
+    zones: RED_ZONE,
+    avoid: first,
+    avoidDist: 30,
+    rand: makeRng(8),
+  });
+  assert.equal(second.length, 5);
+  const used = new Set(first.map((s) => `${s.r},${s.c}`));
+  for (const spot of second) {
+    assert.ok(!used.has(`${spot.r},${spot.c}`), `与第一队出生点重合: (${spot.x}, ${spot.y})`);
+  }
+});
+
+test('团队出生区：区域内放不下时人数优先，退回全图兜底', () => {
+  const cols = 12;
+  const rows = 8;
+  const rects = customRects(cols, rows, []);
+  // 16×16 的区域里只有 1 个 10px 采样点，塞不下 3 个人。
+  const tiny = [{ x: 0, y: 0, w: 16, h: 16 }];
+  const spots = pickSpawnCells({
+    cols, rows, cell: CELL, count: 3, rects, zones: tiny, rand: makeRng(21),
+  });
+  assert.equal(spots.length, 3, '人数优先，不能因为区域小就少人');
+  const keys = new Set(spots.map((s) => `${s.r},${s.c}`));
+  assert.equal(keys.size, 3, '兜底也不能让两个人重合');
+  assert.ok(spots.some((s) => s.x > 16 || s.y > 16), '至少有人落在区域外');
+});
+
+test('团队出生区：复活点落在本队区域内', () => {
+  const cols = 12;
+  const rows = 8;
+  const rects = customRects(cols, rows, []);
+  for (let seed = 1; seed <= 40; seed++) {
+    const spot = pickRespawnCell({
+      cols,
+      rows,
+      cell: CELL,
+      rects,
+      zones: BLUE_ZONE,
+      minDist: 30,
+      avoid: [{ x: 680, y: 40 }],
+      rand: makeRng(seed),
+    });
+    assert.ok(spot, '必须能复活');
+    assert.ok(spot.x >= 640 && spot.x <= 960, `蓝队复活点越界: (${spot.x}, ${spot.y})`);
+  }
+});
+
+test('团队出生区：区域内没有可达格心时复活退回全图', () => {
+  const cols = 12;
+  const rows = 8;
+  const rects = customRects(cols, rows, []);
+  const tiny = [{ x: 0, y: 0, w: 16, h: 16 }];
+  const spot = pickRespawnCell({
+    cols,
+    rows,
+    cell: CELL,
+    rects,
+    zones: tiny,
+    minDist: 30,
+    rand: makeRng(31),
+  });
+  assert.ok(spot, '区域内没有格心时必须能兜底复活');
+  assert.ok(mapCore.isCircleClear(rects, spot.x, spot.y, 15), `复活点压墙: (${spot.x}, ${spot.y})`);
+});

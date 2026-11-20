@@ -332,3 +332,183 @@ test('addBorderRects 不修改传入数组', () => {
   assert.equal(walls.length, 1);
   assert.equal(all.length, 5);
 });
+
+// ---------- 团队出生区 ----------
+
+function teamBase() {
+  return {
+    format: 'tank-map',
+    version: 1,
+    name: '团队测试图',
+    cols: 12,
+    rows: 8,
+    cell: 80,
+    walls: [],
+  };
+}
+
+test('团队出生区：可选字段，越界 / 未知队伍 / 太小报错，重叠与单队只警告', () => {
+  // 旧地图没有该字段：校验通过，归一化成两个空数组。
+  const plain = mapCore.validateMapRecord(teamBase());
+  assert.equal(plain.ok, true, plain.errors.join('；'));
+  assert.deepEqual(plain.map.teamSpawns, { red: [], blue: [] });
+  assert.equal(mapCore.hasTeamSpawns(plain.map.teamSpawns), false);
+
+  const good = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: {
+      red: [{ x: 0, y: 0, w: 320, h: 640 }],
+      blue: [{ x: 640, y: 0, w: 320, h: 640 }],
+    },
+  });
+  assert.equal(good.ok, true, good.errors.join('；'));
+  assert.deepEqual(good.map.teamSpawns.red, [{ x: 0, y: 0, w: 320, h: 640 }]);
+  assert.deepEqual(good.map.teamSpawns.blue, [{ x: 640, y: 0, w: 320, h: 640 }]);
+  assert.equal(mapCore.hasTeamSpawns(good.map.teamSpawns), true);
+
+  const unknown = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: { green: [{ x: 0, y: 0, w: 100, h: 100 }] },
+  });
+  assert.equal(unknown.ok, false);
+  assert.ok(unknown.errors.some((e) => e.includes('只支持 red / blue')));
+
+  const outside = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: { red: [{ x: 900, y: 0, w: 200, h: 100 }] },
+  });
+  assert.equal(outside.ok, false);
+  assert.ok(outside.errors.some((e) => e.includes('超出地图边界')));
+
+  const tiny = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: { red: [{ x: 0, y: 0, w: 4, h: 100 }] },
+  });
+  assert.equal(tiny.ok, false);
+  assert.ok(tiny.errors.some((e) => e.includes('太小')));
+
+  const badShape = mapCore.validateMapRecord({ ...teamBase(), teamSpawns: '#fff' });
+  assert.equal(badShape.ok, false);
+  assert.ok(badShape.errors.some((e) => e.includes('teamSpawns')));
+
+  const onlyRed = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: { red: [{ x: 0, y: 0, w: 320, h: 640 }] },
+  });
+  assert.equal(onlyRed.ok, true, '只设置一队只警告，不阻止导出');
+  assert.ok(onlyRed.warnings.some((w) => w.includes('只设置了红队')));
+
+  const overlap = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: {
+      red: [{ x: 0, y: 0, w: 500, h: 640 }],
+      blue: [{ x: 400, y: 0, w: 560, h: 640 }],
+    },
+  });
+  assert.equal(overlap.ok, true);
+  assert.ok(overlap.warnings.some((w) => w.includes('有重叠')));
+});
+
+test('团队出生区：recordToMaze 带上归一化后的区域，非法条目被跳过', () => {
+  const map = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: {
+      red: [{ x: 0, y: 0, w: 320.126, h: 640 }],
+      blue: [{ x: 640, y: 0, w: 320, h: 640 }],
+    },
+  }).map;
+  const maze = mapCore.recordToMaze(map);
+  assert.deepEqual(maze.teamSpawns.red, [{ x: 0, y: 0, w: 320.13, h: 640 }]);
+
+  const messy = mapCore.normalizeTeamSpawns({
+    red: [{ x: 1, y: 2, w: 3, h: 4 }, { x: 'bad' }, null],
+    blue: 'nope',
+  });
+  assert.deepEqual(messy, { red: [{ x: 1, y: 2, w: 3, h: 4 }], blue: [] });
+  assert.deepEqual(mapCore.normalizeTeamSpawns(null), { red: [], blue: [] });
+});
+
+test('团队出生区：pointInZones / filterSpotsByZones / zonesOverlap', () => {
+  const zones = [{ x: 0, y: 0, w: 100, h: 100 }];
+  assert.equal(mapCore.pointInZones(zones, 50, 50), true);
+  assert.equal(mapCore.pointInZones(zones, 100, 100), true, '边界包含在内');
+  assert.equal(mapCore.pointInZones(zones, 101, 50), false);
+  assert.equal(mapCore.pointInZones([], 50, 50), false);
+
+  const spots = [{ x: 10, y: 10 }, { x: 90, y: 90 }, { x: 200, y: 50 }];
+  assert.deepEqual(mapCore.filterSpotsByZones(spots, zones), [{ x: 10, y: 10 }, { x: 90, y: 90 }]);
+  assert.equal(mapCore.filterSpotsByZones(spots, []), spots, '没有区域时原样返回');
+
+  assert.equal(
+    mapCore.zonesOverlap({ x: 0, y: 0, w: 100, h: 100 }, { x: 99, y: 99, w: 100, h: 100 }),
+    true
+  );
+  assert.equal(
+    mapCore.zonesOverlap({ x: 0, y: 0, w: 100, h: 100 }, { x: 100, y: 0, w: 100, h: 100 }),
+    false,
+    '只贴边不算重叠'
+  );
+});
+
+test('teamSpawnStats：只统计区域内的净空可达点，被墙埋住的区域为 0', () => {
+  const map = mapCore.validateMapRecord({
+    ...teamBase(),
+    teamSpawns: {
+      red: [{ x: 0, y: 0, w: 320, h: 640 }],
+      blue: [{ x: 640, y: 0, w: 320, h: 640 }],
+    },
+  }).map;
+  const maze = mapCore.recordToMaze(map);
+  const freeSpace = mapCore.buildPlayableFreeSpace({
+    rects: maze.rects,
+    worldW: maze.worldW,
+    worldH: maze.worldH,
+    radius: mapCore.DEFAULT_TANK_RADIUS,
+    minSpots: 10,
+  });
+  const stats = mapCore.teamSpawnStats({
+    rects: maze.rects,
+    freeSpace,
+    cols: maze.cols,
+    rows: maze.rows,
+    cell: maze.cell,
+    tankRadius: mapCore.DEFAULT_TANK_RADIUS,
+    teamSpawns: maze.teamSpawns,
+  });
+  // 4 列 × 8 行格心 = 32 个格心，外加 10px 可达采样点。
+  assert.equal(stats.red.cells, 32);
+  assert.equal(stats.blue.cells, 32);
+  assert.ok(stats.red.free > 0);
+  assert.equal(stats.red.usable, stats.red.cells + stats.red.free);
+  assert.equal(stats.red.zonesWithSpace, 1);
+
+  // 把红队区域整个埋进实心墙：格心与采样点都不再可用。
+  const blocked = mapCore.validateMapRecord({
+    ...teamBase(),
+    walls: [{ cx: 160, cy: 320, hw: 180, hh: 340, angle: 0 }],
+    teamSpawns: {
+      red: [{ x: 0, y: 0, w: 320, h: 640 }],
+      blue: [{ x: 640, y: 0, w: 320, h: 640 }],
+    },
+  }).map;
+  const blockedMaze = mapCore.recordToMaze(blocked);
+  const blockedFree = mapCore.buildPlayableFreeSpace({
+    rects: blockedMaze.rects,
+    worldW: blockedMaze.worldW,
+    worldH: blockedMaze.worldH,
+    radius: mapCore.DEFAULT_TANK_RADIUS,
+    minSpots: 10,
+  });
+  const blockedStats = mapCore.teamSpawnStats({
+    rects: blockedMaze.rects,
+    freeSpace: blockedFree,
+    cols: blockedMaze.cols,
+    rows: blockedMaze.rows,
+    cell: blockedMaze.cell,
+    tankRadius: mapCore.DEFAULT_TANK_RADIUS,
+    teamSpawns: blockedMaze.teamSpawns,
+  });
+  assert.equal(blockedStats.red.usable, 0);
+  assert.equal(blockedStats.red.zonesWithSpace, 0);
+  assert.ok(blockedStats.blue.usable > 0, '蓝队区域不受影响');
+});

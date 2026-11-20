@@ -285,6 +285,20 @@ function buildCustomMap(record, source = '') {
   if (freeSpace.spots.length === 0) {
     throw new Error('地图里没有坦克可以站立的空间');
   }
+  // 团队出生区（可选）：加载时按"区内容量"预计算一次，开局前按实际红蓝人数校验。
+  // 没有 teamSpawns 的旧地图 teamSpawns 为空、teamSpawnStats 为 null，行为不变。
+  const teamSpawns = mapCore.normalizeTeamSpawns(result.map.teamSpawns);
+  const teamSpawnStats = mapCore.hasTeamSpawns(teamSpawns)
+    ? mapCore.teamSpawnStats({
+      rects: maze.rects,
+      freeSpace,
+      cols: maze.cols,
+      rows: maze.rows,
+      cell: maze.cell,
+      tankRadius: TANK_RADIUS,
+      teamSpawns,
+    })
+    : null;
   return {
     name: result.map.name,
     cols: maze.cols,
@@ -293,6 +307,8 @@ function buildCustomMap(record, source = '') {
     worldW: maze.worldW,
     worldH: maze.worldH,
     colors: maze.colors,
+    teamSpawns,
+    teamSpawnStats,
     rects: maze.rects,
     freeSpace,
     source,
@@ -445,6 +461,9 @@ class Room {
     this.startError = null;
     // 自定义地图的可达区域缓存；默认地图按需构建，自定义图直接复用加载时算好的结果。
     this.freeSpace = null;
+    // 本局使用的团队出生区（仅自定义地图 + 团队模式生效）；按类型生成时为 null。
+    this.teamSpawns = null;
+    this.teamSpawnStats = null;
     const preset = MAP_PRESETS[this.mapSize];
     this.cols = preset.cols;
     this.rows = preset.rows;
@@ -670,6 +689,21 @@ class Room {
       this.startError = `自定义地图「${custom.name}」可用出生点不足（需要 ${this.players.size} 个，当前 ${available} 个）`;
       return false;
     }
+    // 团队模式 + 这张图设置了出生区：按实际红蓝人数检查各自区域能不能放下。
+    // 队长手动换队可能造成 8:2 这种不均衡，所以必须按真实人数而不是固定 5 人校验。
+    if (custom && this.teamMode && custom.teamSpawnStats) {
+      const counts = this.teamCounts();
+      for (const team of TEAM_KEYS) {
+        if (!Array.isArray(custom.teamSpawns[team]) || custom.teamSpawns[team].length === 0) continue;
+        const need = counts[team];
+        const usable = custom.teamSpawnStats[team] ? custom.teamSpawnStats[team].usable : 0;
+        if (usable < need) {
+          this.startError = `自定义地图「${custom.name}」${mapCore.TEAM_NAMES[team]}出生区放不下 ${need} 人`
+            + `（可用出生点 ${usable} 个），请换队或调整地图`;
+          return false;
+        }
+      }
+    }
     for (const p of this.players.values()) p.score = 0;
     this.resetTeamScores();
     this.state = 'playing';
@@ -785,6 +819,8 @@ class Room {
     // 坦克碰撞、子弹反弹、边界 clamp 全部直接用这套尺寸，客户端只负责按 worldW/worldH 缩放显示。
     // 地图来源为自定义时，尺寸/墙体全部以那张图为准，忽略地图类型/大小设置。
     this.freeSpace = null;
+    this.teamSpawns = null;
+    this.teamSpawnStats = null;
     // startMatch 已保证 custom 来源一定有可用地图；这里异常状态下取不到时退回生成，
     // 避免定时器路径因为坏状态直接抛错。
     const custom = this.mapSource === 'custom' ? getCustomMap(this.customMapKey) : null;
@@ -801,6 +837,11 @@ class Room {
       };
       // 自定义图整场比赛不变，加载时算好的可达区域直接复用。
       this.freeSpace = custom.freeSpace;
+      // 团队出生区只对"自定义地图 + 团队模式"生效；非团队模式保持 null（全图随机）。
+      if (this.teamMode && custom.teamSpawns && mapCore.hasTeamSpawns(custom.teamSpawns)) {
+        this.teamSpawns = custom.teamSpawns;
+        this.teamSpawnStats = custom.teamSpawnStats;
+      }
     } else {
       const preset = MAP_PRESETS[this.mapSize];
       this.cols = preset.cols;
@@ -838,21 +879,62 @@ class Room {
     this.pendingWinnerTeam = null;
     // 出生点每回合重新随机，范围覆盖整张地图的所有格心（见 spawn.js）。
     // 占点模式额外避开据点圈：否则一出生就站在圈里，白拿占领进度。
+    // 团队模式 + 地图设置了出生区时，红蓝两队各自在本队区域内挑点。
     const avoidZones = this.point
       ? [{ x: this.point.x, y: this.point.y, r: this.point.radius + TANK_RADIUS + 4 }]
       : [];
-    const spawns = pickSpawnCells({
+    const spawnOpts = {
       cols: this.cols,
       rows: this.rows,
       cell: CELL,
-      count: this.players.size,
       avoidZones,
       rects: this.maze.rects,
       freeSpace: this.freeSpace,
       tankRadius: TANK_RADIUS,
-    });
-    [...this.players.values()].forEach((p, i) => {
-      const spot = spawns[i];
+    };
+    const playerList = [...this.players.values()];
+    const spawnFor = new Map();
+    if (this.teamMode && this.teamSpawns) {
+      // 先红后蓝分别挑点；第二队避开第一队已用的位置，防止出生区重叠时两人重合。
+      const taken = [];
+      for (const team of TEAM_KEYS) {
+        const members = playerList.filter((p) => p.team === team);
+        if (members.length === 0) continue;
+        const spots = pickSpawnCells({
+          ...spawnOpts,
+          count: members.length,
+          zones: this.teamSpawns[team] || [],
+          avoid: taken,
+          avoidDist: TANK_RADIUS * 2,
+        });
+        members.forEach((p, i) => {
+          if (!spots[i]) return;
+          spawnFor.set(p.id, spots[i]);
+          taken.push({ x: spots[i].x, y: spots[i].y });
+        });
+      }
+      // 队内区域实在放不下 / 还没分队的人：退回全图兜底，保证每个人都有出生点。
+      // 正常路径下 startMatch 已经按区域容量拦过，不会走到这里。
+      const missing = playerList.filter((p) => !spawnFor.has(p.id));
+      if (missing.length > 0) {
+        const spots = pickSpawnCells({
+          ...spawnOpts,
+          count: missing.length,
+          avoid: taken,
+          avoidDist: TANK_RADIUS * 2,
+        });
+        missing.forEach((p, i) => {
+          if (spots[i]) spawnFor.set(p.id, spots[i]);
+        });
+      }
+    } else {
+      const spawns = pickSpawnCells({ ...spawnOpts, count: playerList.length });
+      playerList.forEach((p, i) => {
+        if (spawns[i]) spawnFor.set(p.id, spawns[i]);
+      });
+    }
+    playerList.forEach((p) => {
+      const spot = spawnFor.get(p.id);
       // startMatch 已经校验过可达点数量；这里只是防御性兜底，避免异常地图让整局崩掉。
       if (!spot) return;
       p.x = spot.x;
@@ -1767,6 +1849,10 @@ class Room {
       rects: this.maze.rects,
       freeSpace: this.freeSpace,
       tankRadius: TANK_RADIUS,
+      // 团队模式：在本队出生区内复活；区域失效时 pickRespawnCell 会自动退回全图。
+      zones: this.teamMode && this.teamSpawns && p.team
+        ? (this.teamSpawns[p.team] || [])
+        : [],
     });
     if (spot) {
       p.x = spot.x;

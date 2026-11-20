@@ -468,3 +468,130 @@ test('buildPlayableFreeSpace：10px 点不够 minSpots 时退到 5px', () => {
   assert.equal(fine.step, 5);
   assert.equal(fine.spots.length, 121);
 });
+
+// ---------- 团队出生区 ----------
+
+test('团队出生区：队伍常量 / 默认值 / 归一化与地图核心一致', () => {
+  assert.deepEqual(editor.TEAM_KEYS, mapCore.TEAM_KEYS);
+  assert.deepEqual(editor.TEAM_NAMES, mapCore.TEAM_NAMES);
+  assert.deepEqual(editor.TEAM_COLORS, mapCore.TEAM_COLORS);
+  assert.ok(
+    editor.MIN_ZONE_SIZE >= mapCore.MIN_TEAM_SPAWN_SIZE,
+    '编辑器绘制下限不能小于服务端校验下限'
+  );
+
+  const fresh = editor.createState();
+  assert.deepEqual(fresh.teamSpawns, { red: [], blue: [] });
+  assert.equal(editor.hasTeamSpawns(fresh.teamSpawns), false);
+
+  assert.deepEqual(
+    editor.normalizeTeamSpawns({ red: [{ x: 1.234, y: 2, w: 3, h: 4 }, { x: 'bad' }], blue: 'x' }),
+    { red: [{ x: 1.23, y: 2, w: 3, h: 4 }], blue: [] }
+  );
+  assert.deepEqual(editor.normalizeTeamSpawns(null), { red: [], blue: [] });
+  assert.equal(editor.hasTeamSpawns({ red: [{ x: 0, y: 0, w: 10, h: 10 }], blue: [] }), true);
+});
+
+test('团队出生区：makeZone / 边界 / 平移 / 命中', () => {
+  assert.deepEqual(editor.makeZone({ x: 100, y: 80 }, { x: 20, y: 20 }), {
+    x: 20, y: 20, w: 80, h: 60,
+  });
+  assert.equal(
+    editor.makeZone({ x: 10, y: 10 }, { x: 20, y: 20 }),
+    null,
+    '默认最小 16px'
+  );
+  assert.deepEqual(
+    editor.makeZone({ x: 10, y: 10 }, { x: 20, y: 20 }, 0),
+    { x: 10, y: 10, w: 10, h: 10 },
+    '预览允许小于下限'
+  );
+
+  const zone = { x: 10, y: 10, w: 100, h: 50 };
+  assert.equal(editor.zoneFitsWorld(zone, 960, 640), true);
+  assert.equal(editor.zoneFitsWorld({ ...zone, x: -1 }, 960, 640), false);
+  assert.equal(editor.zoneFitsWorld({ ...zone, w: 1000 }, 960, 640), false);
+  assert.equal(editor.zoneFitsWorld({ ...zone, x: 0, w: 960.0000001 }, 960, 640), true, '允许浮点误差');
+
+  const clamped = editor.clampZoneToWorld({ x: -20, y: 600, w: 100, h: 100 }, 960, 640);
+  assert.deepEqual(clamped, { x: 0, y: 540, w: 100, h: 100 });
+  const oversized = editor.clampZoneToWorld({ x: 0, y: 0, w: 2000, h: 2000 }, 960, 640);
+  assert.deepEqual(oversized, { x: 0, y: 0, w: 960, h: 640 });
+
+  assert.equal(editor.hitTestZone(zone, 10, 10), true);
+  assert.equal(editor.hitTestZone(zone, 110, 60), true);
+  assert.equal(editor.hitTestZone(zone, 111, 60), false);
+  assert.equal(editor.hitTestZone(zone, 115, 60, 5), true, 'pad 放宽');
+
+  assert.deepEqual(editor.moveZone(zone, 10, -10), { x: 20, y: 0, w: 100, h: 50 });
+
+  const set = editor.setZoneRect(zone, 20, 30, 2, 4);
+  assert.deepEqual(set, { x: 20, y: 30, w: editor.MIN_ZONE_SIZE, h: editor.MIN_ZONE_SIZE });
+});
+
+test('团队出生区：命中取最上层（蓝队优先），删除/导入后选中下标可恢复', () => {
+  const teamSpawns = {
+    red: [{ x: 0, y: 0, w: 100, h: 100 }],
+    blue: [{ x: 0, y: 0, w: 100, h: 100 }],
+  };
+  const hit = editor.findZoneAt(teamSpawns, 50, 50);
+  assert.equal(hit.team, 'blue');
+  assert.equal(hit.index, 0);
+  assert.equal(editor.findZoneAt(teamSpawns, 300, 300), null);
+
+  const state = editor.createState();
+  state.teamSpawns = {
+    red: [{ x: 0, y: 0, w: 100, h: 100 }, { x: 200, y: 0, w: 100, h: 100 }],
+    blue: [],
+  };
+  const record = editor.stateToRecord(state, { updatedAt: false });
+  assert.deepEqual(record.teamSpawns, state.teamSpawns);
+  assert.deepEqual(editor.recordToState(record).teamSpawns, state.teamSpawns);
+
+  const history = editor.createHistory();
+  history.reset(editor.createState());
+  history.commit(state);
+  const undone = history.undo();
+  assert.deepEqual(undone.teamSpawns, { red: [], blue: [] }, '撤销要能撤掉出生区');
+  assert.deepEqual(history.redo().teamSpawns, state.teamSpawns);
+});
+
+test('团队出生区：没有区域时导出不写字段，旧地图保持原样', () => {
+  const record = editor.stateToRecord(editor.createState(), { updatedAt: false });
+  assert.equal('teamSpawns' in record, false);
+
+  const onlyWalls = { ...editor.createState(), walls: [{ cx: 100, cy: 100, hw: 10, hh: 5, angle: 0 }] };
+  assert.equal('teamSpawns' in editor.stateToRecord(onlyWalls, { updatedAt: false }), false);
+});
+
+test('团队出生区：编辑器容量统计与服务端 buildCustomMap 完全一致', () => {
+  const record = fixtureRecord();
+  record.teamSpawns = {
+    red: [{ x: 0, y: 0, w: 320, h: 640 }],
+    blue: [{ x: 640, y: 0, w: 320, h: 640 }],
+  };
+  const state = editor.recordToState(record);
+  const exported = editor.stateToRecord(state, { updatedAt: false });
+  const validation = mapCore.validateMapRecord(exported);
+  assert.equal(validation.ok, true, validation.errors.join('；'));
+
+  const maze = mapCore.recordToMaze(validation.map);
+  const freeSpace = mapCore.buildPlayableFreeSpace({
+    rects: maze.rects,
+    worldW: maze.worldW,
+    worldH: maze.worldH,
+    radius: mapCore.DEFAULT_TANK_RADIUS,
+    minSpots: 10,
+  });
+  const preview = mapCore.teamSpawnStats({
+    rects: maze.rects,
+    freeSpace,
+    cols: maze.cols,
+    rows: maze.rows,
+    cell: maze.cell,
+    tankRadius: mapCore.DEFAULT_TANK_RADIUS,
+    teamSpawns: maze.teamSpawns,
+  });
+  const serverMap = buildCustomMap(exported);
+  assert.deepEqual(preview, serverMap.teamSpawnStats);
+});

@@ -22,6 +22,7 @@
 
   const TANK_RADIUS = M.DEFAULT_TANK_RADIUS;
   const MAX_PLAYERS = 10;
+  const TEAM_FULL_SIZE = Math.ceil(MAX_PLAYERS / 2); // 团队模式满编时每队 5 人
   const DRAFT_KEY = 'tank-map-editor-draft-v1';
   const ZOOM_STEP = 1.25;
   // 选中框的手柄在屏幕上保持固定大小，绘制/命中时再换算成世界单位。
@@ -43,6 +44,8 @@
     clear: $('ed-clear'),
     thickness: $('ed-thickness'),
     thicknessField: $('ed-thickness-field'),
+    zoneOptions: $('ed-zone-options'),
+    zonesClear: $('ed-zones-clear'),
     grid: $('ed-grid'),
     angle: $('ed-angle-snap'),
     cols: $('ed-cols'),
@@ -59,6 +62,8 @@
     colorsReset: $('ed-colors-reset'),
     emptyHint: $('ed-empty-hint'),
     legend: $('ed-legend'),
+    legendTeamRed: $('ed-legend-team-red'),
+    legendTeamBlue: $('ed-legend-team-blue'),
     coords: $('ed-coords'),
     zoomOut: $('ed-zoom-out'),
     zoomIn: $('ed-zoom-in'),
@@ -66,12 +71,21 @@
     fit: $('ed-fit'),
     statSpots: $('ed-stat-spots'),
     statCells: $('ed-stat-cells'),
+    statRed: $('ed-stat-red'),
+    statBlue: $('ed-stat-blue'),
     statRegions: $('ed-stat-regions'),
     statWalls: $('ed-stat-walls'),
     statSize: $('ed-stat-size'),
     statStep: $('ed-stat-step'),
     spawnStatus: $('ed-spawn-status'),
     inspector: $('ed-inspector'),
+    zoneInspector: $('ed-zone-inspector'),
+    zoneTeam: $('ed-zone-team'),
+    zoneX: $('ed-zone-x'),
+    zoneY: $('ed-zone-y'),
+    zoneW: $('ed-zone-w'),
+    zoneH: $('ed-zone-h'),
+    zoneDelete: $('ed-zone-delete'),
     hintPanel: $('ed-hint-panel'),
     cx: $('ed-cx'),
     cy: $('ed-cy'),
@@ -113,6 +127,10 @@
   let showTank = false;
   let gameView = false;
 
+  // 团队出生区：当前正在画的队伍，以及选中的区域（选中后可以数值微调/拖动）。
+  let zoneTeam = 'red';
+  let selectedZone = null; // { team, index }
+
   let altDown = false;
   let spaceDown = false;
   let drag = null;
@@ -134,6 +152,10 @@
   let reachComputing = false;
   let reachTimer = null;
   let reachToken = 0;
+  // 每队出生区的可用点统计（与更新后的 reach 一起计算，供"检查"面板和校验使用）。
+  let teamStats = null;
+  // 统计对应的出生区快照：区域被改过但还没重算时，校验先跳过容量判断，避免用过期的数字。
+  let teamStatsSignature = null;
 
   let saveTimer = null;
   let savedAt = 0;
@@ -185,6 +207,71 @@
     return snapBypass() ? 0 : grid;
   }
 
+  // ---------- 团队出生区 ----------
+  function hasZones() {
+    return E.hasTeamSpawns(state.teamSpawns);
+  }
+
+  function zonesSignature() {
+    return JSON.stringify(E.normalizeTeamSpawns(state.teamSpawns));
+  }
+
+  // 出生区跟着「可达区域 / 出生点」一起显示；正在用出生区工具或选中区域时也临时显示，
+  // 避免在预览关闭的情况下画完看不到结果。
+  function zonesVisible() {
+    return !gameView && (showReach || tool === 'zone' || !!selectedZone);
+  }
+
+  function zoneList(team) {
+    const list = state.teamSpawns && state.teamSpawns[team];
+    return Array.isArray(list) ? list : [];
+  }
+
+  /** 校验当前选中的区域是否还存在；撤销/导入/删除后可能已经失效。 */
+  function selectedZoneRef() {
+    if (!selectedZone) return null;
+    const list = zoneList(selectedZone.team);
+    if (selectedZone.index < 0 || selectedZone.index >= list.length) {
+      selectedZone = null;
+      return null;
+    }
+    return { team: selectedZone.team, index: selectedZone.index, zone: list[selectedZone.index] };
+  }
+
+  function setZoneTeam(team) {
+    if (!E.TEAM_KEYS.includes(team)) return;
+    zoneTeam = team;
+    document.querySelectorAll('.ed-team-chip').forEach((btn) => {
+      const active = btn.dataset.team === team;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function syncZoneInspector(force = false) {
+    const ref = selectedZoneRef();
+    els.zoneInspector.classList.toggle('hidden', !ref);
+    els.hintPanel.classList.toggle('hidden', !!ref || (selected >= 0 && selected < state.walls.length));
+    updateZoneLegend();
+    if (!ref) return;
+    els.zoneTeam.textContent = `${E.TEAM_NAMES[ref.team]} · 第 ${ref.index + 1} 块`;
+    const setVal = (el, v) => {
+      if (!force && document.activeElement === el) return;
+      el.value = String(Math.round(v * 10) / 10);
+    };
+    setVal(els.zoneX, ref.zone.x);
+    setVal(els.zoneY, ref.zone.y);
+    setVal(els.zoneW, ref.zone.w);
+    setVal(els.zoneH, ref.zone.h);
+  }
+
+  function updateZoneLegend() {
+    const showTeamLegend = zonesVisible() && hasZones();
+    els.legendTeamRed.classList.toggle('hidden', !showTeamLegend || zoneList('red').length === 0);
+    els.legendTeamBlue.classList.toggle('hidden', !showTeamLegend || zoneList('blue').length === 0);
+    els.legend.classList.toggle('hidden', gameView || !(showReach || showTeamLegend));
+  }
+
   // ---------- 配色 ----------
   // 编辑器的辅助线（网格 / 出生点 / 坦克参考）跟着地板亮度换深色或浅色，
   // 否则浅色地板上原来的半透明白线会直接消失。
@@ -196,6 +283,15 @@
     return isLightColor(hex)
       ? `rgba(6, 17, 15, ${alpha})`
       : `rgba(242, 251, 249, ${alpha})`;
+  }
+
+  /** 十六进制色 → rgba()，用于出生区半透明填充。非法色回退白色。 */
+  function rgbaColor(hex, alpha) {
+    const color = M.normalizeColor(hex) || '#FFFFFF';
+    const r = parseInt(color.slice(1, 3), 16);
+    const g = parseInt(color.slice(3, 5), 16);
+    const b = parseInt(color.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
   function floorInk(alpha) {
@@ -326,16 +422,17 @@
     els.statWalls.textContent = String(state.walls.length);
     els.statSize.textContent = `${state.cols}×${state.rows} 格 · ${state.cols * E.CELL}×${state.rows * E.CELL} px`;
     els.emptyHint.classList.toggle('hidden', state.walls.length > 0 || gameView);
-    els.legend.classList.toggle('hidden', !(showReach && !gameView));
+    updateZoneLegend();
     updateZoomLabel();
     syncInspector();
+    syncZoneInspector();
     updateHistoryButtons();
   }
 
   function syncInspector(force = false) {
     const wall = selected >= 0 ? state.walls[selected] : null;
     els.inspector.classList.toggle('hidden', !wall);
-    els.hintPanel.classList.toggle('hidden', !!wall);
+    els.hintPanel.classList.toggle('hidden', !!wall || !!selectedZoneRef());
     if (!wall) return;
     const setVal = (el, v) => {
       if (!force && document.activeElement === el) return;
@@ -397,6 +494,26 @@
     const errors = result.errors.slice();
     if (outside > 0) {
       errors.push(`有 ${outside} 面墙超出地图边界，请拖回地图内`);
+    }
+    // 团队出生区容量：来自最近一次可达计算（只要图里有出生区，即使关闭可达预览也会算）。
+    // 区域刚改过、统计还没跟上时先跳过，等 computeReach 完成后会以新数字重新校验。
+    const zoneStatsReady = teamStats && teamStatsSignature === zonesSignature();
+    if (hasZones() && zoneStatsReady) {
+      for (const team of E.TEAM_KEYS) {
+        const list = zoneList(team);
+        if (list.length === 0) continue;
+        const stats = teamStats[team];
+        const usable = stats ? stats.usable : 0;
+        const name = E.TEAM_NAMES[team];
+        if (usable === 0) {
+          errors.push(`${name}出生区里没有坦克可以站立的位置`);
+        } else if (usable < TEAM_FULL_SIZE) {
+          warnings.push(`${name}出生区只能容纳 ${usable} 人（满编 ${TEAM_FULL_SIZE} 人）`);
+        }
+        if (stats && stats.zonesWithSpace < stats.zones) {
+          warnings.push(`${name}有 ${stats.zones - stats.zonesWithSpace} 块出生区完全放不下坦克`);
+        }
+      }
     }
     // map-core 的"完全在地图外"提示和上面的越界错误重复，过滤掉。
     const warnings = result.warnings.filter((text) => !text.includes('完全在地图外'));
@@ -464,13 +581,28 @@
         regions: Math.max(0, freeSpace.componentCount - 1),
         spawnCells,
       };
+      // 团队出生区容量：和右键"检查"、导出校验共用同一份统计。
+      const teamSpawns = E.normalizeTeamSpawns(state.teamSpawns);
+      teamStats = M.teamSpawnStats({
+        rects: maze.rects,
+        freeSpace,
+        cols: state.cols,
+        rows: state.rows,
+        cell: E.CELL,
+        tankRadius: TANK_RADIUS,
+        teamSpawns,
+      });
+      teamStatsSignature = JSON.stringify(teamSpawns);
       reachBitmap = makeReachBitmap(freeSpace);
       reachComputing = false;
       updateStats();
+      updateValidation();
       render();
     } catch (err) {
       reach = null;
       reachBitmap = null;
+      teamStats = null;
+      teamStatsSignature = null;
       reachComputing = false;
       updateStats();
       showToast(`可达区域计算失败：${err.message}`);
@@ -502,9 +634,13 @@
   function scheduleReach(delay = 40) {
     clearTimeout(reachTimer);
     reachTimer = null;
-    if (!showReach) {
+    // 没有出生区时行为不变：关闭可达预览就不算。图上画了出生区时即使预览关闭也要算，
+    // 否则"检查"面板和导出校验拿不到每队容量。
+    if (!showReach && !hasZones()) {
       reach = null;
       reachBitmap = null;
+      teamStats = null;
+      teamStatsSignature = null;
       reachComputing = false;
       updateStats();
       render();
@@ -519,39 +655,71 @@
     }, delay);
   }
 
+  function setStatCell(el, text, cls) {
+    el.textContent = text;
+    el.className = cls;
+  }
+
+  function updateTeamStats(zonesActive, computing) {
+    const describe = (team) => {
+      if (!zonesActive || zoneList(team).length === 0) {
+        return { text: '—', cls: 'ed-stat-value' };
+      }
+      if (computing || !teamStats) return { text: '…', cls: 'ed-stat-value' };
+      const usable = teamStats[team] ? teamStats[team].usable : 0;
+      return {
+        text: String(usable),
+        cls: `ed-stat-value${usable === 0 ? ' bad' : usable < TEAM_FULL_SIZE ? ' warn' : ''}`,
+      };
+    };
+    const red = describe('red');
+    const blue = describe('blue');
+    setStatCell(els.statRed, red.text, red.cls);
+    setStatCell(els.statBlue, blue.text, blue.cls);
+  }
+
   function updateStats() {
+    const zonesActive = hasZones();
+    const computing = reachComputing || (showReach && !reach) || (zonesActive && !teamStats);
+
+    // 右侧文案只跟"可达预览开没开"有关，不因为地图有没有团队出生区而变化。
     if (!showReach) {
-      els.statSpots.textContent = '—';
-      els.statCells.textContent = '—';
-      els.statRegions.textContent = '—';
+      setStatCell(els.statSpots, '—', 'ed-stat-value');
+      setStatCell(els.statCells, '—', 'ed-stat-value');
+      setStatCell(els.statRegions, '—', 'ed-stat-value');
       els.statStep.textContent = '可达预览已关闭';
       els.spawnStatus.textContent = '打开「可达区域」以检查出生点';
       els.spawnStatus.className = 'ed-spawn-status';
-      els.statSpots.className = 'ed-stat-value';
-      els.statCells.className = 'ed-stat-value';
-      els.statRegions.className = 'ed-stat-value';
+      updateTeamStats(zonesActive, computing);
       return;
     }
-    if (reachComputing || !reach) {
+
+    if (computing) {
       els.spawnStatus.textContent = '正在计算可用出生点…';
       els.spawnStatus.className = 'ed-spawn-status';
       if (!reach) {
-        els.statSpots.textContent = '…';
-        els.statCells.textContent = '…';
-        els.statRegions.textContent = '…';
+        setStatCell(els.statSpots, '…', 'ed-stat-value');
+        setStatCell(els.statCells, '…', 'ed-stat-value');
+        setStatCell(els.statRegions, '…', 'ed-stat-value');
         els.statStep.textContent = '采样网格：计算中';
       }
+      updateTeamStats(zonesActive, true);
       return;
     }
 
     const spots = reachStats.spots;
     const enough = spots >= MAX_PLAYERS;
-    els.statSpots.textContent = String(spots);
-    els.statSpots.className = `ed-stat-value${spots === 0 ? ' bad' : enough ? '' : ' warn'}`;
-    els.statCells.textContent = `${reachStats.cellReachable}/${reachStats.cellTotal}`;
-    els.statCells.className = `ed-stat-value${reachStats.cellReachable === 0 ? ' warn' : ''}`;
-    els.statRegions.textContent = String(reachStats.regions);
-    els.statRegions.className = 'ed-stat-value';
+    setStatCell(
+      els.statSpots,
+      String(spots),
+      `ed-stat-value${spots === 0 ? ' bad' : enough ? '' : ' warn'}`
+    );
+    setStatCell(
+      els.statCells,
+      `${reachStats.cellReachable}/${reachStats.cellTotal}`,
+      `ed-stat-value${reachStats.cellReachable === 0 ? ' warn' : ''}`
+    );
+    setStatCell(els.statRegions, String(reachStats.regions), 'ed-stat-value');
     els.statStep.textContent = `采样网格：${reachStats.step}px（与服务端一致）`;
 
     if (spots === 0) {
@@ -564,6 +732,7 @@
       els.spawnStatus.textContent = `可容纳 ${MAX_PLAYERS} 人开局`;
       els.spawnStatus.className = 'ed-spawn-status';
     }
+    updateTeamStats(zonesActive, false);
   }
 
   // ---------- 渲染 ----------
@@ -594,6 +763,7 @@
 
     const editing = drag && isEditDrag(drag.mode);
     if (showReach && reach && reachBitmap && !editing) drawReach(size);
+    if (zonesVisible()) drawTeamSpawns();
     drawWalls();
     if (showReach && reach && !editing) {
       drawSpawnCells();
@@ -698,12 +868,60 @@
     const cells = reachStats.spawnCells;
     if (!cells || cells.length === 0) return;
     const half = 1.3 / view.scale;
+    const zonesActive = hasZones();
+    const teamSpawns = state.teamSpawns;
     ctx.save();
-    ctx.fillStyle = floorInk(0.42);
     for (const c of cells) {
+      let fill = floorInk(0.42);
+      if (zonesActive) {
+        for (const team of E.TEAM_KEYS) {
+          if (M.pointInZones(teamSpawns[team], c.x, c.y)) {
+            fill = rgbaColor(E.TEAM_COLORS[team], 0.9);
+            break;
+          }
+        }
+      }
+      ctx.fillStyle = fill;
       ctx.fillRect(c.x - half, c.y - half, half * 2, half * 2);
     }
     ctx.restore();
+  }
+
+  /** 团队出生区：半透明色块 + 虚线边框；选中的那块实线加粗并显示尺寸。 */
+  function drawTeamSpawns() {
+    const s = view.scale;
+    for (const team of E.TEAM_KEYS) {
+      const list = zoneList(team);
+      const color = E.TEAM_COLORS[team];
+      for (let i = 0; i < list.length; i++) {
+        const zone = list[i];
+        const active = selectedZone && selectedZone.team === team && selectedZone.index === i;
+        ctx.save();
+        ctx.fillStyle = rgbaColor(color, active ? 0.26 : 0.15);
+        ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = (active ? 2.5 : 1.5) / s;
+        if (!active) ctx.setLineDash([6 / s, 4 / s]);
+        ctx.strokeRect(zone.x, zone.y, zone.w, zone.h);
+        ctx.restore();
+        if (zone.w * s > 74 && zone.h * s > 26) {
+          labels.push({
+            text: `${E.TEAM_NAMES[team]}出生区`,
+            x: zone.x + zone.w / 2,
+            y: zone.y + zone.h / 2,
+            color,
+          });
+          if (active) {
+            labels.push({
+              text: `${Math.round(zone.w)} × ${Math.round(zone.h)} px`,
+              x: zone.x + zone.w / 2,
+              y: zone.y + zone.h / 2 + 26 / s,
+              color,
+            });
+          }
+        }
+      }
+    }
   }
 
   function drawSelection() {
@@ -745,7 +963,12 @@
   }
 
   function drawGhost() {
-    if (!drag || drag.mode !== 'create') return;
+    if (!drag) return;
+    if (drag.mode === 'zone-create') {
+      drawZoneGhost();
+      return;
+    }
+    if (drag.mode !== 'create') return;
     const s = view.scale;
     const p = drag.preview;
     ctx.save();
@@ -788,8 +1011,37 @@
     ctx.restore();
   }
 
-  function drawTankRef(p) {
+  function drawZoneGhost() {
     const s = view.scale;
+    const color = E.TEAM_COLORS[drag.team] || E.TEAM_COLORS.red;
+    const p = drag.preview;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = rgbaColor(color, 0.18);
+    ctx.lineWidth = 2 / s;
+    ctx.setLineDash([6 / s, 5 / s]);
+    if (p) {
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.strokeRect(p.x, p.y, p.w, p.h);
+      labels.push({
+        text: `${E.TEAM_NAMES[drag.team]} · ${Math.round(p.w)} × ${Math.round(p.h)} px`,
+        x: p.x + p.w / 2,
+        y: p.y + p.h / 2,
+        color,
+      });
+    } else {
+      const c = drag.current || drag.start;
+      ctx.beginPath();
+      ctx.moveTo(c.x - 6 / s, c.y);
+      ctx.lineTo(c.x + 6 / s, c.y);
+      ctx.moveTo(c.x, c.y - 6 / s);
+      ctx.lineTo(c.x, c.y + 6 / s);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTankRef(p) {    const s = view.scale;
     ctx.save();
     ctx.beginPath();
     ctx.arc(p.x, p.y, TANK_RADIUS, 0, Math.PI * 2);
@@ -862,6 +1114,8 @@
   // ---------- 状态提交 ----------
   function afterChange() {
     syncInspector();
+    syncZoneInspector();
+    updateZoneLegend();
     updateHistoryButtons();
     updateValidation();
     els.statWalls.textContent = String(state.walls.length);
@@ -880,6 +1134,7 @@
   function adoptState(next) {
     state = next;
     selected = -1;
+    selectedZone = null;
     syncInputs();
     updateValidation();
     scheduleReach();
@@ -905,11 +1160,21 @@
 
   function selectWall(index) {
     selected = index;
+    selectedZone = null;
     syncInspector(true);
+    syncZoneInspector(true);
     render();
   }
 
   function deleteSelected() {
+    const zoneRef = selectedZoneRef();
+    if (zoneRef) {
+      zoneList(zoneRef.team).splice(zoneRef.index, 1);
+      afterZoneRemoved(zoneRef.team, zoneRef.index);
+      commit();
+      showToast(`已删除${E.TEAM_NAMES[zoneRef.team]}出生区`);
+      return;
+    }
     if (selected < 0 || selected >= state.walls.length) return;
     state.walls.splice(selected, 1);
     selected = -1;
@@ -987,6 +1252,34 @@
     return true;
   }
 
+  /**
+   * 属性面板改出生区：宽高至少 16px；x/y 越界直接拒绝并恢复输入框，
+   * 和墙体属性面板的行为保持一致（不偷偷挪位置）。
+   */
+  function applyZoneField(field, value) {
+    const ref = selectedZoneRef();
+    if (!ref) return;
+    if (!Number.isFinite(value)) {
+      syncZoneInspector(true);
+      return;
+    }
+    const zone = ref.zone;
+    let candidate;
+    if (field === 'x') candidate = E.setZoneRect(zone, value, zone.y, zone.w, zone.h);
+    else if (field === 'y') candidate = E.setZoneRect(zone, zone.x, value, zone.w, zone.h);
+    else if (field === 'w') candidate = E.setZoneRect(zone, zone.x, zone.y, value, zone.h);
+    else candidate = E.setZoneRect(zone, zone.x, zone.y, zone.w, value);
+    const size = worldSizeNow();
+    if (!candidate || !E.zoneFitsWorld(candidate, size.width, size.height)) {
+      syncZoneInspector(true);
+      showToast('出生区必须在地图内');
+      return;
+    }
+    zoneList(ref.team)[ref.index] = candidate;
+    selectedZone = { team: ref.team, index: ref.index };
+    commit();
+  }
+
   // ---------- 草稿 ----------
   function scheduleSave() {
     clearTimeout(saveTimer);
@@ -1002,7 +1295,7 @@
       const payload = {
         version: 1,
         record: E.stateToRecord(state, { updatedAt: false }),
-        settings: { tool, grid, angleSnap, thickness, showTank, gameView },
+        settings: { tool, grid, angleSnap, thickness, showTank, gameView, zoneTeam },
         savedAt: Date.now(),
       };
       localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
@@ -1080,12 +1373,15 @@
     if (Number.isFinite(settings.thickness)) {
       thickness = clampNum(settings.thickness, E.MIN_THICKNESS, E.MAX_THICKNESS);
     }
+    // 恢复上次使用的工具；没有草稿或字段非法时才保持默认的「选择」。
     if (settings.tool === 'select' || settings.tool === 'rect'
-      || settings.tool === 'wall' || settings.tool === 'eraser' || settings.tool === 'pan') {
+      || settings.tool === 'wall' || settings.tool === 'zone'
+      || settings.tool === 'eraser' || settings.tool === 'pan') {
       tool = settings.tool;
     }
     if (typeof settings.showTank === 'boolean') showTank = settings.showTank;
     if (typeof settings.gameView === 'boolean') gameView = settings.gameView;
+    if (E.TEAM_KEYS.includes(settings.zoneTeam)) zoneTeam = settings.zoneTeam;
     updateToolButtons();
   }
 
@@ -1095,6 +1391,8 @@
       btn.classList.toggle('active', btn.dataset.tool === tool);
     });
     els.thicknessField.classList.toggle('hidden', tool !== 'wall');
+    els.zoneOptions.classList.toggle('hidden', tool !== 'zone');
+    updateZoneLegend();
     if (!drag) updateCursor();
   }
 
@@ -1140,7 +1438,15 @@
   }
 
   function isEditDrag(mode) {
-    return mode === 'create' || mode === 'move' || mode === 'resize' || mode === 'rotate';
+    return mode === 'create' || mode === 'move' || mode === 'resize' || mode === 'rotate'
+      || mode === 'zone-create' || mode === 'zone-move';
+  }
+
+  // 删除一块出生区后，修正选中下标（同一队后面的区域会整体前移）。
+  function afterZoneRemoved(team, index) {
+    if (!selectedZone || selectedZone.team !== team) return;
+    if (selectedZone.index === index) selectedZone = null;
+    else if (selectedZone.index > index) selectedZone.index -= 1;
   }
 
   function onPointerDown(e) {
@@ -1164,9 +1470,9 @@
     if (e.button !== 0) return;
     e.preventDefault();
 
-    // 画布外围的深色留白不属于地图：从这里按下不开始画墙，
-    // 避免一不小心把墙放到地图外面。
-    if ((tool === 'rect' || tool === 'wall') && !isInsideWorld(info.world)) return;
+    // 画布外围的深色留白不属于地图：从这里按下不开始画墙/画区域，
+    // 避免一不小心把墙或出生区放到地图外面。
+    if ((tool === 'rect' || tool === 'wall' || tool === 'zone') && !isInsideWorld(info.world)) return;
 
     capturePointer(e);
 
@@ -1178,7 +1484,56 @@
         else if (selected > idx) selected -= 1;
         commit();
         showToast('已删除墙体');
+        return;
       }
+      // 没有点到墙时再判断出生区；区域永远画在墙下面，和视觉层次一致。
+      const zoneHit = E.findZoneAt(state.teamSpawns, info.world.x, info.world.y, 6 / view.scale);
+      if (zoneHit) {
+        state.teamSpawns[zoneHit.team].splice(zoneHit.index, 1);
+        afterZoneRemoved(zoneHit.team, zoneHit.index);
+        commit();
+        showToast(`已删除${E.TEAM_NAMES[zoneHit.team]}出生区`);
+      }
+      return;
+    }
+
+    if (tool === 'zone') {
+      const hit = E.findZoneAt(state.teamSpawns, info.world.x, info.world.y, 6 / view.scale);
+      selected = -1;
+      if (hit) {
+        // 拖动已有区域：按住哪块就拖哪块，不改它的队伍归属。
+        selectedZone = { team: hit.team, index: hit.index };
+        drag = {
+          mode: 'zone-move',
+          pointerId: e.pointerId,
+          team: hit.team,
+          index: hit.index,
+          startWorld: info.world,
+          original: E.cloneZone(hit.zone),
+          moved: false,
+        };
+      } else {
+        const size = worldSizeNow();
+        const snapped = E.snapPoint(info.world.x, info.world.y, effectiveGrid());
+        const start = {
+          x: clampNum(snapped.x, 0, size.width),
+          y: clampNum(snapped.y, 0, size.height),
+        };
+        selectedZone = null;
+        drag = {
+          mode: 'zone-create',
+          pointerId: e.pointerId,
+          team: zoneTeam,
+          start,
+          current: start,
+          preview: null,
+          moved: false,
+        };
+      }
+      syncInspector(true);
+      syncZoneInspector(true);
+      updateCursor();
+      render();
       return;
     }
 
@@ -1260,6 +1615,27 @@
       return;
     }
 
+    // 空白处压着出生区：选中并允许直接拖动。
+    const zoneHit = E.findZoneAt(state.teamSpawns, info.world.x, info.world.y, pad);
+    if (zoneHit) {
+      selected = -1;
+      selectedZone = { team: zoneHit.team, index: zoneHit.index };
+      drag = {
+        mode: 'zone-move',
+        pointerId: e.pointerId,
+        team: zoneHit.team,
+        index: zoneHit.index,
+        startWorld: info.world,
+        original: E.cloneZone(zoneHit.zone),
+        moved: false,
+      };
+      syncInspector(true);
+      syncZoneInspector(true);
+      updateCursorForHover();
+      render();
+      return;
+    }
+
     // 空白：先按"可能平移"处理，松手没动就取消选择。
     drag = {
       mode: 'maybe-pan',
@@ -1325,6 +1701,40 @@
       }
       render();
       scheduleReach(200);
+      return;
+    }
+
+    if (drag.mode === 'zone-create') {
+      drag.moved = true;
+      const size = worldSizeNow();
+      const snapped = E.snapPoint(info.world.x, info.world.y, effectiveGrid());
+      drag.current = {
+        x: clampNum(snapped.x, 0, size.width),
+        y: clampNum(snapped.y, 0, size.height),
+      };
+      drag.preview = E.makeZone(drag.start, drag.current, 0);
+      render();
+      return;
+    }
+
+    if (drag.mode === 'zone-move') {
+      const dx = info.world.x - drag.startWorld.x;
+      const dy = info.world.y - drag.startWorld.y;
+      if (!drag.moved && Math.hypot(dx, dy) * view.scale > 2) drag.moved = true;
+      const delta = E.snapMoveDelta(dx, dy, effectiveGrid());
+      const size = worldSizeNow();
+      const candidate = E.clampZoneToWorld(
+        {
+          ...drag.original,
+          x: drag.original.x + delta.dx,
+          y: drag.original.y + delta.dy,
+        },
+        size.width,
+        size.height
+      );
+      if (candidate) state.teamSpawns[drag.team][drag.index] = candidate;
+      syncZoneInspector();
+      render();
       return;
     }
 
@@ -1421,10 +1831,49 @@
     if (finished.mode === 'pan' || finished.mode === 'maybe-pan') {
       if (finished.mode === 'maybe-pan' && !finished.moved) {
         selected = -1;
+        selectedZone = null;
         syncInspector(true);
+        syncZoneInspector(true);
       }
       updateCursor();
       render();
+      return;
+    }
+
+    if (finished.mode === 'zone-create') {
+      const size = worldSizeNow();
+      let zone = E.makeZone(finished.start, finished.current, E.MIN_ZONE_SIZE);
+      if (zone) zone = E.clampZoneToWorld(zone, size.width, size.height);
+      const list = zoneList(finished.team);
+      if (!zone || !E.zoneFitsWorld(zone, size.width, size.height)) {
+        if (finished.preview) showToast(`出生区至少 ${E.MIN_ZONE_SIZE}×${E.MIN_ZONE_SIZE} px`);
+        scheduleReach(0);
+        render();
+      } else if (list.length >= E.MAX_ZONES_PER_TEAM) {
+        showToast(`${E.TEAM_NAMES[finished.team]}最多 ${E.MAX_ZONES_PER_TEAM} 块出生区`);
+        scheduleReach(0);
+        render();
+      } else {
+        list.push(zone);
+        selectedZone = { team: finished.team, index: list.length - 1 };
+        commit();
+        showToast(`已添加${E.TEAM_NAMES[finished.team]}出生区`);
+      }
+      updateCursor();
+      return;
+    }
+
+    if (finished.mode === 'zone-move') {
+      const current = zoneList(finished.team)[finished.index];
+      const changed = JSON.stringify(current) !== JSON.stringify(finished.original);
+      if (changed) {
+        commit();
+      } else {
+        syncZoneInspector(true);
+        scheduleReach(0);
+        render();
+      }
+      updateCursor();
       return;
     }
 
@@ -1470,12 +1919,15 @@
     if (drag.mode === 'pan' || drag.mode === 'maybe-pan') {
       view = drag.startView;
       updateZoomLabel();
+    } else if (drag.mode === 'zone-move') {
+      state.teamSpawns[drag.team][drag.index] = drag.original;
     } else if (drag.index != null && drag.original) {
       state.walls[drag.index] = drag.original;
     }
     drag = null;
     refreshCursorWorld();
     syncInspector(true);
+    syncZoneInspector(true);
     scheduleReach(0);
     updateCursor();
     render();
@@ -1555,7 +2007,18 @@
         }
       }
       const idx = E.findWallIndex(state.walls, cursor.x, cursor.y, 6 / view.scale);
-      els.canvas.style.cursor = idx >= 0 ? 'move' : 'default';
+      if (idx >= 0) {
+        els.canvas.style.cursor = 'move';
+        return;
+      }
+      // 墙体优先；空白处如果压着出生区，也允许拖动。
+      const zone = E.findZoneAt(state.teamSpawns, cursor.x, cursor.y, 6 / view.scale);
+      els.canvas.style.cursor = zone ? 'move' : 'default';
+      return;
+    }
+    if (tool === 'zone' && cursor) {
+      const zone = E.findZoneAt(state.teamSpawns, cursor.x, cursor.y, 6 / view.scale);
+      els.canvas.style.cursor = zone ? 'move' : 'crosshair';
       return;
     }
     updateCursor();
@@ -1584,18 +2047,23 @@
         if (drag.mode === 'pan' || drag.mode === 'maybe-pan') {
           view = drag.startView;
           updateZoomLabel();
+        } else if (drag.mode === 'zone-move') {
+          state.teamSpawns[drag.team][drag.index] = drag.original;
         } else if (drag.index != null && drag.original) {
           state.walls[drag.index] = drag.original;
         }
         drag = null;
         syncInspector(true);
+        syncZoneInspector(true);
         scheduleReach(0);
         render();
         return;
       }
-      if (selected >= 0) {
+      if (selected >= 0 || selectedZone) {
         selected = -1;
+        selectedZone = null;
         syncInspector(true);
+        syncZoneInspector(true);
         render();
       }
       return;
@@ -1647,6 +2115,7 @@
     if (key === 'v') { setTool('select'); return; }
     if (key === 'r') { setTool('rect'); return; }
     if (key === 'w') { setTool('wall'); return; }
+    if (key === 's') { setTool('zone'); return; }
     if (key === 'e') { setTool('eraser'); return; }
     if (key === 'h') { setTool('pan'); return; }
     if (key === 'f') { fitView(); return; }
@@ -1683,12 +2152,26 @@
       return;
     }
     if (e.key.startsWith('Arrow')) {
-      if (selected < 0) return;
-      e.preventDefault();
       const step = e.shiftKey ? Math.max(grid || 20, 1) : 1;
       const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
       const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
       const size = worldSizeNow();
+      const zoneRef = selectedZoneRef();
+      if (zoneRef) {
+        e.preventDefault();
+        const candidate = E.clampZoneToWorld(
+          { ...zoneRef.zone, x: zoneRef.zone.x + dx, y: zoneRef.zone.y + dy },
+          size.width,
+          size.height
+        );
+        if (candidate) {
+          zoneList(zoneRef.team)[zoneRef.index] = candidate;
+          commit();
+        }
+        return;
+      }
+      if (selected < 0) return;
+      e.preventDefault();
       updateSelected((wall) => E.clampRectToWorld(
         { ...wall, cx: wall.cx + dx, cy: wall.cy + dy },
         size.width,
@@ -1729,6 +2212,7 @@
     }
     state = E.recordToState(result.map);
     selected = -1;
+    selectedZone = null;
     history.reset(state);
     showImportError('');
     els.importText.value = '';
@@ -1757,6 +2241,12 @@
 
   // ---------- 导出 ----------
   function openExport() {
+    // 出生区刚改过时，先同步重算一次容量，避免在防抖窗口内导出还没检查过的图。
+    if (hasZones() && teamStatsSignature !== zonesSignature()) {
+      clearTimeout(reachTimer);
+      reachTimer = null;
+      computeReach();
+    }
     const result = updateValidation();
     if (!result.ok) {
       showToast('地图还有校验错误，先修正再导出');
@@ -1820,6 +2310,23 @@
     // 工具
     document.querySelectorAll('.ed-tool').forEach((btn) => {
       btn.addEventListener('click', () => setTool(btn.dataset.tool));
+    });
+    // 出生区队伍切换
+    document.querySelectorAll('.ed-team-chip').forEach((btn) => {
+      btn.addEventListener('click', () => setZoneTeam(btn.dataset.team));
+    });
+    els.zonesClear.addEventListener('click', () => {
+      if (!hasZones()) {
+        showToast('还没有出生区');
+        return;
+      }
+      const total = zoneList('red').length + zoneList('blue').length;
+      const ok = window.confirm(`确定清空全部 ${total} 块出生区？可以用 Ctrl+Z 撤销。`);
+      if (!ok) return;
+      state.teamSpawns = { red: [], blue: [] };
+      selectedZone = null;
+      commit();
+      showToast('已清空出生区，可用 Ctrl+Z 撤销');
     });
 
     // 撤销 / 重做 / 导入 / 导出 / 帮助
@@ -1929,7 +2436,7 @@
     // 预览开关
     els.toggleReach.addEventListener('change', () => {
       showReach = els.toggleReach.checked;
-      els.legend.classList.toggle('hidden', !(showReach && !gameView));
+      updateZoneLegend();
       scheduleReach(0);
       scheduleSave();
       updateStats();
@@ -1941,7 +2448,7 @@
     });
     els.toggleGame.addEventListener('change', () => {
       gameView = els.toggleGame.checked;
-      els.legend.classList.toggle('hidden', !(showReach && !gameView));
+      updateZoneLegend();
       els.emptyHint.classList.toggle('hidden', state.walls.length > 0 || gameView);
       scheduleSave();
       render();
@@ -2015,6 +2522,27 @@
       applySelectedRect({ ...wall, angle: 0 }, '旋转后会超出地图边界');
     });
     els.deleteBtn.addEventListener('click', deleteSelected);
+
+    // 出生区属性面板
+    const zoneFields = [
+      [els.zoneX, 'x'],
+      [els.zoneY, 'y'],
+      [els.zoneW, 'w'],
+      [els.zoneH, 'h'],
+    ];
+    for (const [input, field] of zoneFields) {
+      input.addEventListener('change', () => {
+        const v = parseFloat(input.value);
+        applyZoneField(field, v);
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          input.blur();
+        }
+      });
+    }
+    els.zoneDelete.addEventListener('click', deleteSelected);
 
     // 画布
     els.canvas.addEventListener('pointerdown', onPointerDown);
@@ -2130,6 +2658,7 @@
     history.reset(state);
     bindEvents();
     updateToolButtons();
+    setZoneTeam(zoneTeam);
 
     els.name.value = state.name;
     els.cols.value = String(state.cols);

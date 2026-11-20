@@ -16,7 +16,7 @@ Node.js 编写的网页坦克动荡游戏，支持局域网联机。
 
 把 `tank-map` JSON 放进 `data/maps/`，启动服务器时会自动加载，并出现在大厅「游戏设置 → 地图选择 → 自定义地图」的「地图列表」里。
 
-地图记录为 `tank-map` JSON：`cols` 5–30、`rows` 4–20、`cell` 固定 80；每面墙用 `cx/cy`（中心）、`hw/hh`（半宽高）、`angle`（弧度）描述，外边界由游戏自动添加。可选字段 `colors` 用于自定义墙壁和地板颜色，不写则使用默认深色。出生点、道具、据点和钻石会自动避开墙体与不可达区域。
+地图记录为 `tank-map` JSON：`cols` 5–30、`rows` 4–20、`cell` 固定 80；每面墙用 `cx/cy`（中心）、`hw/hh`（半宽高）、`angle`（弧度）描述，外边界由游戏自动添加。可选字段 `colors` 用于自定义墙壁和地板颜色，不写则使用默认深色；可选字段 `teamSpawns` 可用编辑器「出生」工具画红 / 蓝两队的出生范围，团队模式下开局与复活都会固定在本队区域内。出生点、道具、据点和钻石会自动避开墙体与不可达区域。
 
 ## 快速开始
 
@@ -84,14 +84,14 @@ data/maps/      自定义地图 JSON，启动时自动加载
 public/index.html       页面骨架：首页 / 设置 / 房间列表 / 大厅 / 对战
 public/style.css        全局样式：首屏、设置、房间、大厅、HUD 与触屏控件
 public/client.js        前端主逻辑：WebSocket 连接、房间与对局状态、Canvas 渲染、键鼠与触屏输入
-public/map-core.js      共享地图几何：净空检测、可达区域、自由点采样、自定义图校验
+public/map-core.js      共享地图几何：净空检测、可达区域、自由点采样、自定义图校验、团队出生区统计
 public/vision.js        暗黑模式视野：射线求交、墙体遮挡与可见多边形
 public/camera.js        视野跟随：固定 720×480 世界视口、平滑追赶与画布变换
 public/minimap.js       小地图：世界 → 小地图的等比布局与坐标映射
 public/editor.html      地图编辑器页面：绘制、校验与导入导出
 public/editor.css       地图编辑器样式
 public/editor.js        编辑器交互层：指针 / 键盘操作、画布绘制、属性面板、导入导出与草稿
-public/editor-core.js   编辑器纯逻辑：墙体构造、吸附、命中测试、缩放旋转、撤销历史、序列化
+public/editor-core.js   编辑器纯逻辑：墙体构造、吸附、命中测试、缩放旋转、出生区构造、撤销历史、序列化
 
 tests/          单元测试（node --test）与 WebSocket 端到端测试
 ```

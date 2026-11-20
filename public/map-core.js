@@ -43,6 +43,16 @@
   // 墙色和地板色的 RGB 距离小于这个值时，游戏里很难分辨。只警告，不拦截。
   const COLOR_CLOSE_DISTANCE = 30;
 
+  // ---------- 团队出生区 ----------
+  // 可选字段 teamSpawns：每队一组轴对齐矩形（世界坐标，左上角 x/y + 宽高 w/h）。
+  // 缺省或空数组表示旧行为（整张图随机出生）；只有团队模式会用它，非团队模式完全忽略。
+  const TEAM_KEYS = ['red', 'blue'];
+  const TEAM_NAMES = Object.freeze({ red: '红队', blue: '蓝队' });
+  const TEAM_COLORS = Object.freeze({ red: '#E63946', blue: '#3A86FF' });
+  const MAX_TEAM_SPAWN_ZONES = 12;
+  // 小于这个边长的区域几乎不可能放下坦克，直接在 JSON 校验阶段拦掉。
+  const MIN_TEAM_SPAWN_SIZE = 8;
+
   // 墙体帧缓存：角度三角函数和包围圆半径只算一次。
   // 一张图的墙在一回合内是静态的，但可达网格会对同一个矩形调用上万次。
   const frameCache = new WeakMap();
@@ -384,6 +394,140 @@
     return picked.slice(0, count);
   }
 
+  // ---------- 团队出生区 ----------
+
+  function round2(v) {
+    return Math.round(v * 100) / 100 + 0;
+  }
+
+  function normalizeTeamSpawnZone(zone) {
+    if (!zone || typeof zone !== 'object' || Array.isArray(zone)) return null;
+    const x = Number(zone.x);
+    const y = Number(zone.y);
+    const w = Number(zone.w);
+    const h = Number(zone.h);
+    if (![x, y, w, h].every(Number.isFinite)) return null;
+    if (!(w > 0) || !(h > 0)) return null;
+    return { x: round2(x), y: round2(y), w: round2(w), h: round2(h) };
+  }
+
+  /**
+   * 容错读取 teamSpawns：缺字段/非法条目都跳过，返回每队都存在的数组。
+   * 严格校验（越界、太小、未知队伍）在 validateMapRecord 里做，这里只服务于渲染和草稿恢复。
+   */
+  function normalizeTeamSpawns(raw) {
+    const out = { red: [], blue: [] };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const team of TEAM_KEYS) {
+      if (!Array.isArray(raw[team])) continue;
+      for (const zone of raw[team]) {
+        const normalized = normalizeTeamSpawnZone(zone);
+        if (normalized) out[team].push(normalized);
+        if (out[team].length >= MAX_TEAM_SPAWN_ZONES) break;
+      }
+    }
+    return out;
+  }
+
+  function hasTeamSpawns(teamSpawns) {
+    if (!teamSpawns || typeof teamSpawns !== 'object') return false;
+    return TEAM_KEYS.some((team) => Array.isArray(teamSpawns[team]) && teamSpawns[team].length > 0);
+  }
+
+  /** 点 (x,y) 是否落在某个出生区矩形内（含边界）。 */
+  function pointInZone(zone, x, y) {
+    if (!zone) return false;
+    return x >= zone.x && x <= zone.x + zone.w && y >= zone.y && y <= zone.y + zone.h;
+  }
+
+  function pointInZones(zones, x, y) {
+    if (!Array.isArray(zones)) return false;
+    for (let i = 0; i < zones.length; i++) {
+      if (pointInZone(zones[i], x, y)) return true;
+    }
+    return false;
+  }
+
+  /** 只保留落在任意出生区内的点；zones 为空时原样返回（调用方自行决定是否复制）。 */
+  function filterSpotsByZones(spots, zones) {
+    if (!Array.isArray(spots)) return [];
+    if (!Array.isArray(zones) || zones.length === 0) return spots;
+    return spots.filter((spot) => pointInZones(zones, spot.x, spot.y));
+  }
+
+  /** 两个轴对齐矩形是否有面积重叠（只用于红蓝出生区互相压到的提示）。 */
+  function zonesOverlap(a, b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  }
+
+  /**
+   * 每队出生区的可用出生点统计，服务端开局校验和编辑器"检查"面板共用同一份算法：
+   *   - cells：格心候选（净空 + 可达，和服务端 pickSpawnCells 的过滤条件一致）
+   *   - free ：10/5px 可达采样点里落进区域、且不是格心的那些（格心不够时的兜底池）
+   *   - usable：cells + free，即这张图在该区域里最多能排出多少个不同位置
+   *   - zonesWithSpace：至少有一个可用点的区域块数（编辑器用来提示哪块画废了）
+   */
+  function teamSpawnStats(opts = {}) {
+    const rects = Array.isArray(opts.rects) ? opts.rects : [];
+    const freeSpace = opts.freeSpace || null;
+    const cols = Number(opts.cols);
+    const rows = Number(opts.rows);
+    const cell = Number(opts.cell) > 0 ? Number(opts.cell) : DEFAULT_CELL;
+    const radius = Number(opts.tankRadius) >= 0 ? Number(opts.tankRadius) : DEFAULT_TANK_RADIUS;
+    const teamSpawns = normalizeTeamSpawns(opts.teamSpawns);
+    const out = {};
+
+    for (const team of TEAM_KEYS) {
+      const zones = teamSpawns[team];
+      const stats = {
+        zones: zones.length,
+        zonesWithSpace: 0,
+        cells: 0,
+        free: 0,
+        usable: 0,
+      };
+      out[team] = stats;
+      if (zones.length === 0) continue;
+      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols <= 0 || rows <= 0) continue;
+
+      const zoneHasSpace = zones.map(() => false);
+      function markZone(x, y) {
+        for (let i = 0; i < zones.length; i++) {
+          if (pointInZone(zones[i], x, y)) zoneHasSpace[i] = true;
+        }
+      }
+
+      const seen = new Set();
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * cell + cell / 2;
+          const y = r * cell + cell / 2;
+          if (!pointInZones(zones, x, y)) continue;
+          if (!isCircleClear(rects, x, y, radius + 1)) continue;
+          if (freeSpace && !isPointReachable(freeSpace, x, y)) continue;
+          const key = `${x},${y}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          markZone(x, y);
+          stats.cells += 1;
+        }
+      }
+      if (freeSpace && Array.isArray(freeSpace.spots)) {
+        for (const spot of freeSpace.spots) {
+          if (!pointInZones(zones, spot.x, spot.y)) continue;
+          const key = `${spot.x},${spot.y}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          markZone(spot.x, spot.y);
+          stats.free += 1;
+        }
+      }
+      stats.usable = stats.cells + stats.free;
+      stats.zonesWithSpace = zoneHasSpace.filter(Boolean).length;
+    }
+    return out;
+  }
+
   function normalizeAngle(angle) {
     const full = Math.PI * 2;
     let a = angle % full;
@@ -514,6 +658,75 @@
       warnings.push('地板颜色接近纯黑，暗黑模式下视野边界可能不明显');
     }
 
+    // 团队出生区同样是可选项：没有该字段的旧地图 / 非团队玩法完全不受影响。
+    // 这里只拦"数据不合法"（越界、太小、未知队伍），容量和重叠交给运行时统计/警告。
+    const teamSpawns = { red: [], blue: [] };
+    if (raw.teamSpawns != null) {
+      if (typeof raw.teamSpawns !== 'object' || Array.isArray(raw.teamSpawns)) {
+        errors.push('teamSpawns 必须是包含 red / blue 的对象');
+      } else {
+        for (const key of Object.keys(raw.teamSpawns)) {
+          if (!TEAM_KEYS.includes(key)) {
+            errors.push(`teamSpawns 不支持队伍「${key}」（只支持 red / blue）`);
+          }
+        }
+        const worldW = Number.isInteger(cols) ? cols * cell : null;
+        const worldH = Number.isInteger(rows) ? rows * cell : null;
+        for (const team of TEAM_KEYS) {
+          const list = raw.teamSpawns[team];
+          if (list == null) continue;
+          if (!Array.isArray(list)) {
+            errors.push(`${TEAM_NAMES[team]}出生区必须是数组`);
+            continue;
+          }
+          if (list.length > MAX_TEAM_SPAWN_ZONES) {
+            errors.push(`${TEAM_NAMES[team]}出生区最多 ${MAX_TEAM_SPAWN_ZONES} 块`);
+            continue;
+          }
+          list.forEach((zone, i) => {
+            const label = `${TEAM_NAMES[team]}第 ${i + 1} 块出生区`;
+            if (!zone || typeof zone !== 'object' || Array.isArray(zone)) {
+              errors.push(`${label}格式错误`);
+              return;
+            }
+            const x = Number(zone.x);
+            const y = Number(zone.y);
+            const w = Number(zone.w);
+            const h = Number(zone.h);
+            if (![x, y, w, h].every(Number.isFinite)) {
+              errors.push(`${label}包含非有限数值`);
+              return;
+            }
+            if (!(w > 0) || !(h > 0)) {
+              errors.push(`${label}的宽高必须大于 0`);
+              return;
+            }
+            if (w < MIN_TEAM_SPAWN_SIZE || h < MIN_TEAM_SPAWN_SIZE) {
+              errors.push(`${label}太小（宽高至少 ${MIN_TEAM_SPAWN_SIZE}px）`);
+              return;
+            }
+            if (worldW != null && worldH != null
+              && (x < -1e-6 || y < -1e-6 || x + w > worldW + 1e-6 || y + h > worldH + 1e-6)) {
+              errors.push(`${label}超出地图边界`);
+              return;
+            }
+            teamSpawns[team].push({ x: round2(x), y: round2(y), w: round2(w), h: round2(h) });
+          });
+        }
+        const hasRed = teamSpawns.red.length > 0;
+        const hasBlue = teamSpawns.blue.length > 0;
+        if (hasRed !== hasBlue) {
+          warnings.push(`只设置了${hasRed ? '红队' : '蓝队'}出生区，另一队仍会全图随机`);
+        }
+        if (hasRed && hasBlue) {
+          const overlap = teamSpawns.red.some((red) => (
+            teamSpawns.blue.some((blue) => zonesOverlap(red, blue))
+          ));
+          if (overlap) warnings.push('红队和蓝队的出生区有重叠，两队可能在同一位置出生');
+        }
+      }
+    }
+
     const walls = [];
     if (!Array.isArray(raw.walls)) {
       errors.push('walls 必须是墙体数组');
@@ -579,6 +792,7 @@
           cols,
           rows,
           colors,
+          teamSpawns,
           walls,
         }
         : null,
@@ -613,6 +827,7 @@
       worldW,
       worldH,
       colors: normalizeMapColors(map.colors),
+      teamSpawns: normalizeTeamSpawns(map.teamSpawns),
       rects,
       wallsV: null,
       wallsH: null,
@@ -643,8 +858,20 @@
     DEFAULT_WALL_COLOR,
     DEFAULT_FLOOR_COLOR,
     DEFAULT_MAP_COLORS,
+    TEAM_KEYS,
+    TEAM_NAMES,
+    TEAM_COLORS,
+    MAX_TEAM_SPAWN_ZONES,
+    MIN_TEAM_SPAWN_SIZE,
     normalizeColor,
     normalizeMapColors,
+    normalizeTeamSpawns,
+    hasTeamSpawns,
+    pointInZone,
+    pointInZones,
+    filterSpotsByZones,
+    zonesOverlap,
+    teamSpawnStats,
     colorDistance,
     colorLuminance,
     normalizeAngle,

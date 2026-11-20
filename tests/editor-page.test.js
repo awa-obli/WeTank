@@ -46,10 +46,39 @@ test('编辑器工具按钮与快捷键使用的工具名一致', () => {
   const html = read('editor.html');
   const js = read('editor.js');
   const tools = [...html.matchAll(/data-tool="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tools.sort(), ['eraser', 'pan', 'rect', 'select', 'wall']);
+  assert.deepEqual(tools.sort(), ['eraser', 'pan', 'rect', 'select', 'wall', 'zone']);
   for (const toolName of tools) {
     assert.match(js, new RegExp(`setTool\\('${toolName}'\\)`), `快捷键里缺少 ${toolName}`);
   }
+});
+
+test('编辑器提供团队出生区的工具、预览与属性面板', () => {
+  const html = read('editor.html');
+  const js = read('editor.js');
+  const core = read('editor-core.js');
+  assert.match(html, /data-tool="zone"/);
+  assert.match(html, /class="ed-tool-name">出生</);
+  assert.match(html, /id="ed-zone-options"/);
+  assert.match(html, /data-team="red"/);
+  assert.match(html, /data-team="blue"/);
+  assert.match(html, /id="ed-zones-clear"/);
+  assert.doesNotMatch(html, /id="ed-toggle-zones"/, '出生区不应再单独占一个预览开关');
+  assert.match(html, /id="ed-legend-team-red"/);
+  assert.match(html, /id="ed-legend-team-blue"/);
+  assert.match(html, /id="ed-stat-red"/);
+  assert.match(html, /id="ed-stat-blue"/);
+  assert.match(html, /id="ed-zone-inspector"/);
+  assert.match(html, /id="ed-zone-x"/);
+  assert.match(html, /id="ed-zone-y"/);
+  assert.match(html, /id="ed-zone-w"/);
+  assert.match(html, /id="ed-zone-h"/);
+  assert.match(html, /id="ed-zone-delete"/);
+  assert.match(core, /TEAM_KEYS/);
+  assert.match(core, /makeZone/);
+  assert.match(core, /findZoneAt/);
+  assert.match(js, /drawTeamSpawns/);
+  assert.match(js, /syncZoneInspector/);
+  assert.match(js, /teamSpawnStats/);
 });
 
 test('编辑器提供墙壁 / 地板配色与预设', () => {

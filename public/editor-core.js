@@ -67,6 +67,16 @@
   ]);
   const COLOR_PATTERN = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
+  // ---------- 团队出生区 ----------
+  // 与 map-core 保持同一套队伍 key / 名称 / 颜色；tests/editor-core.test.js 会断言两边不漂移。
+  // 区域只存世界坐标的轴对齐矩形 {x,y,w,h}（左上角 + 宽高），导出时保留 2 位小数。
+  const TEAM_KEYS = ['red', 'blue'];
+  const TEAM_NAMES = Object.freeze({ red: '红队', blue: '蓝队' });
+  const TEAM_COLORS = Object.freeze({ red: '#E63946', blue: '#3A86FF' });
+  // 拖拽创建区域时的最小边长：再小就没法放下坦克，也几乎点不中。
+  const MIN_ZONE_SIZE = 16;
+  const MAX_ZONES_PER_TEAM = 12;
+
   const HANDLE_SIGNS = {
     n: [0, -1],
     ne: [1, -1],
@@ -129,6 +139,118 @@
     if (a > Math.PI) a -= full;
     else if (a <= -Math.PI) a += full;
     return a;
+  }
+
+  // ---------- 团队出生区 ----------
+
+  function normalizeZone(zone) {
+    if (!zone || typeof zone !== 'object' || Array.isArray(zone)) return null;
+    const x = Number(zone.x);
+    const y = Number(zone.y);
+    const w = Number(zone.w);
+    const h = Number(zone.h);
+    if (![x, y, w, h].every(Number.isFinite)) return null;
+    if (!(w > 0) || !(h > 0)) return null;
+    return { x: roundTo(x, 2) + 0, y: roundTo(y, 2) + 0, w: roundTo(w, 2) + 0, h: roundTo(h, 2) + 0 };
+  }
+
+  /** 容错读取 teamSpawns：缺字段/非法条目跳过，始终返回 { red:[], blue:[] }。 */
+  function normalizeTeamSpawns(raw) {
+    const out = { red: [], blue: [] };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const team of TEAM_KEYS) {
+      if (!Array.isArray(raw[team])) continue;
+      for (const zone of raw[team]) {
+        const normalized = normalizeZone(zone);
+        if (normalized) out[team].push(normalized);
+        if (out[team].length >= MAX_ZONES_PER_TEAM) break;
+      }
+    }
+    return out;
+  }
+
+  function hasTeamSpawns(teamSpawns) {
+    if (!teamSpawns || typeof teamSpawns !== 'object') return false;
+    return TEAM_KEYS.some((team) => Array.isArray(teamSpawns[team]) && teamSpawns[team].length > 0);
+  }
+
+  function cloneZone(zone) {
+    return { x: zone.x, y: zone.y, w: zone.w, h: zone.h };
+  }
+
+  /** 由拖拽的两个对角点构造轴对齐区域；minSize 默认 16px，预览时可以传 0。 */
+  function makeZone(a, b, minSize = MIN_ZONE_SIZE) {
+    const x0 = Math.min(a.x, b.x);
+    const y0 = Math.min(a.y, b.y);
+    const x1 = Math.max(a.x, b.x);
+    const y1 = Math.max(a.y, b.y);
+    const min = Number(minSize) >= 0 ? Number(minSize) : MIN_ZONE_SIZE;
+    if (x1 - x0 < min || y1 - y0 < min) return null;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  /** 区域是否完全在地图内；允许 1e-6 的浮点误差。 */
+  function zoneFitsWorld(zone, worldW, worldH, epsilon = 1e-6) {
+    const w = Number(worldW);
+    const h = Number(worldH);
+    if (!zone || !(w > 0) || !(h > 0)) return false;
+    const eps = Number(epsilon) >= 0 ? Number(epsilon) : 0;
+    return zone.x >= -eps && zone.y >= -eps
+      && zone.x + zone.w <= w + eps && zone.y + zone.h <= h + eps;
+  }
+
+  /**
+   * 把区域平移/收缩回地图内（保持"左上角 + 宽高"的语义）：
+   * 先夹尺寸，再夹位置，保证结果一定在地图内。
+   */
+  function clampZoneToWorld(zone, worldW, worldH) {
+    const w = Number(worldW);
+    const h = Number(worldH);
+    if (!zone || !(w > 0) || !(h > 0)) return null;
+    const z = normalizeZone(zone);
+    if (!z) return null;
+    const width = clamp(z.w, MIN_ZONE_SIZE, w);
+    const height = clamp(z.h, MIN_ZONE_SIZE, h);
+    return {
+      x: clamp(z.x, 0, Math.max(0, w - width)),
+      y: clamp(z.y, 0, Math.max(0, h - height)),
+      w: width,
+      h: height,
+    };
+  }
+
+  function hitTestZone(zone, x, y, pad = 0) {
+    if (!zone) return false;
+    const p = Number(pad) > 0 ? Number(pad) : 0;
+    return x >= zone.x - p && x <= zone.x + zone.w + p
+      && y >= zone.y - p && y <= zone.y + zone.h + p;
+  }
+
+  /** 命中最上层出生区（绘制顺序红→蓝，所以命中时蓝队优先）；没有则 null。 */
+  function findZoneAt(teamSpawns, x, y, pad = 0) {
+    if (!teamSpawns || typeof teamSpawns !== 'object') return null;
+    for (let t = TEAM_KEYS.length - 1; t >= 0; t--) {
+      const team = TEAM_KEYS[t];
+      const list = Array.isArray(teamSpawns[team]) ? teamSpawns[team] : [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (hitTestZone(list[i], x, y, pad)) return { team, index: i, zone: list[i] };
+      }
+    }
+    return null;
+  }
+
+  function moveZone(zone, dx, dy) {
+    return { ...zone, x: zone.x + dx, y: zone.y + dy };
+  }
+
+  /** 属性面板改区域：宽高至少 MIN_ZONE_SIZE，负值取绝对值，非法值回退原值。 */
+  function setZoneRect(zone, x, y, w, h) {
+    const nx = Number.isFinite(Number(x)) ? Number(x) : zone.x;
+    const ny = Number.isFinite(Number(y)) ? Number(y) : zone.y;
+    const nw = Math.max(MIN_ZONE_SIZE, Math.abs(Number(w)) || 0);
+    const nh = Math.max(MIN_ZONE_SIZE, Math.abs(Number(h)) || 0);
+    const next = { x: nx, y: ny, w: nw, h: nh };
+    return normalizeZone(next) || cloneZone(zone);
   }
 
   function radToDeg(rad) {
@@ -510,16 +632,22 @@
       cols: clamp(Number(opts.cols) || DEFAULT_COLS, MIN_COLS, MAX_COLS),
       rows: clamp(Number(opts.rows) || DEFAULT_ROWS, MIN_ROWS, MAX_ROWS),
       colors: normalizeColors(opts.colors),
+      teamSpawns: normalizeTeamSpawns(opts.teamSpawns),
       walls: [],
     };
   }
 
   function cloneState(state) {
+    const teamSpawns = normalizeTeamSpawns(state.teamSpawns);
     return {
       name: typeof state.name === 'string' ? state.name : '',
       cols: Number(state.cols),
       rows: Number(state.rows),
       colors: normalizeColors(state.colors),
+      teamSpawns: {
+        red: teamSpawns.red.map(cloneZone),
+        blue: teamSpawns.blue.map(cloneZone),
+      },
       walls: (Array.isArray(state.walls) ? state.walls : []).map(cloneWall),
     };
   }
@@ -607,8 +735,16 @@
       cols: state.cols,
       rows: state.rows,
       colors: normalizeColors(state.colors),
-      walls,
     };
+    // 没有出生区时不写这个字段：旧地图导出后仍然和以前一模一样。
+    const teamSpawns = normalizeTeamSpawns(state.teamSpawns);
+    if (hasTeamSpawns(teamSpawns)) {
+      record.teamSpawns = {
+        red: teamSpawns.red.map(cloneZone),
+        blue: teamSpawns.blue.map(cloneZone),
+      };
+    }
+    record.walls = walls;
     if (opts.updatedAt !== false) {
       record.updatedAt = typeof opts.updatedAt === 'string'
         ? opts.updatedAt
@@ -635,6 +771,7 @@
       cols: Number(record.cols),
       rows: Number(record.rows),
       colors: normalizeColors(record.colors),
+      teamSpawns: normalizeTeamSpawns(record.teamSpawns),
       walls,
     };
   }
@@ -676,6 +813,11 @@
     DEFAULT_FLOOR_COLOR,
     DEFAULT_COLORS,
     COLOR_PRESETS,
+    TEAM_KEYS,
+    TEAM_NAMES,
+    TEAM_COLORS,
+    MIN_ZONE_SIZE,
+    MAX_ZONES_PER_TEAM,
     HANDLE_IDS,
     MIN_ZOOM,
     MAX_ZOOM,
@@ -684,6 +826,17 @@
     normalizeAngle,
     normalizeColor,
     normalizeColors,
+    normalizeZone,
+    normalizeTeamSpawns,
+    hasTeamSpawns,
+    cloneZone,
+    makeZone,
+    zoneFitsWorld,
+    clampZoneToWorld,
+    hitTestZone,
+    findZoneAt,
+    moveZone,
+    setZoneRect,
     radToDeg,
     degToRad,
     worldSize,

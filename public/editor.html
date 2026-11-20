@@ -50,6 +50,9 @@
         <button class="ed-tool" type="button" data-tool="wall" title="任意方向墙段（W）">
           <span class="ed-tool-key">W</span><span class="ed-tool-name">墙段</span>
         </button>
+        <button class="ed-tool" type="button" data-tool="zone" title="团队出生区（S）">
+          <span class="ed-tool-key">S</span><span class="ed-tool-name">出生</span>
+        </button>
         <button class="ed-tool" type="button" data-tool="eraser" title="橡皮：点击删除（E）">
           <span class="ed-tool-key">E</span><span class="ed-tool-name">橡皮</span>
         </button>
@@ -61,6 +64,18 @@
         <span>墙段粗细（px）</span>
         <input id="ed-thickness" type="number" min="2" max="80" step="1" value="10" autocomplete="off" />
       </label>
+      <div id="ed-zone-options" class="ed-zone-options hidden">
+        <span class="ed-zone-label">出生区队伍</span>
+        <div class="ed-team-row" role="group" aria-label="出生区队伍">
+          <button class="ed-team-chip active" type="button" data-team="red" aria-pressed="true">
+            <i class="ed-team-dot red"></i>红队
+          </button>
+          <button class="ed-team-chip" type="button" data-team="blue" aria-pressed="false">
+            <i class="ed-team-dot blue"></i>蓝队
+          </button>
+        </div>
+        <button id="ed-zones-clear" class="ed-text-btn" type="button">清空出生区</button>
+      </div>
     </section>
 
     <section class="ed-panel">
@@ -137,6 +152,8 @@
         <span><i class="ed-swatch reach"></i>可到达</span>
         <span><i class="ed-swatch closed"></i>封闭区域</span>
         <span><i class="ed-swatch cell"></i>可用出生格</span>
+        <span id="ed-legend-team-red" class="hidden"><i class="ed-swatch team-red"></i>红队出生区</span>
+        <span id="ed-legend-team-blue" class="hidden"><i class="ed-swatch team-blue"></i>蓝队出生区</span>
       </div>
       <div id="ed-coords" class="ed-coords">x — · y —</div>
     </div>
@@ -161,6 +178,14 @@
         <div class="ed-stat">
           <span id="ed-stat-cells" class="ed-stat-value">—</span>
           <span class="ed-stat-label">格心可用</span>
+        </div>
+        <div class="ed-stat">
+          <span id="ed-stat-red" class="ed-stat-value">—</span>
+          <span class="ed-stat-label">红队出生点</span>
+        </div>
+        <div class="ed-stat">
+          <span id="ed-stat-blue" class="ed-stat-value">—</span>
+          <span class="ed-stat-label">蓝队出生点</span>
         </div>
         <div class="ed-stat">
           <span id="ed-stat-regions" class="ed-stat-value">—</span>
@@ -189,6 +214,20 @@
         <button id="ed-duplicate" class="ed-btn" type="button">复制</button>
         <button id="ed-reset-angle" class="ed-btn" type="button">摆正</button>
         <button id="ed-delete" class="ed-btn ed-btn-danger" type="button">删除</button>
+      </div>
+    </section>
+
+    <section id="ed-zone-inspector" class="ed-panel ed-panel-tight hidden">
+      <h2 class="ed-panel-title">出生区属性</h2>
+      <p id="ed-zone-team" class="ed-hint"></p>
+      <div class="ed-prop-grid">
+        <label class="ed-field"><span>左上 X</span><input id="ed-zone-x" type="number" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field"><span>左上 Y</span><input id="ed-zone-y" type="number" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field"><span>宽（px）</span><input id="ed-zone-w" type="number" min="16" step="0.5" autocomplete="off" /></label>
+        <label class="ed-field"><span>高（px）</span><input id="ed-zone-h" type="number" min="16" step="0.5" autocomplete="off" /></label>
+      </div>
+      <div class="ed-prop-actions">
+        <button id="ed-zone-delete" class="ed-btn ed-btn-danger" type="button">删除出生区</button>
       </div>
     </section>
 
@@ -243,15 +282,16 @@
     <h2 id="ed-help-title">快捷键</h2>
     <div class="ed-shortcut-grid">
       <span><kbd>V</kbd> 选择</span><span><kbd>R</kbd> 实心矩形</span>
-      <span><kbd>W</kbd> 墙段</span><span><kbd>E</kbd> 橡皮</span>
-      <span><kbd>H</kbd> 抓手</span><span><kbd>空格</kbd> + 拖拽 平移</span>
-      <span><kbd>滚轮</kbd> 缩放</span><span><kbd>F</kbd> 适应窗口</span>
-      <span><kbd>Alt</kbd> 临时关闭吸附</span><span><kbd>Shift</kbd> 方向键 / 旋转大步</span>
-      <span><kbd>Ctrl+Z</kbd> 撤销</span><span><kbd>Ctrl+Shift+Z</kbd> 重做</span>
-      <span><kbd>Ctrl+D</kbd> 复制</span><span><kbd>Delete</kbd> 删除</span>
-      <span><kbd>方向键</kbd> 微移 1px</span><span><kbd>[</kbd> <kbd>]</kbd> 旋转</span>
-      <span><kbd>0</kbd> 角度归零</span><span><kbd>Ctrl+S</kbd> 导出</span>
-      <span><kbd>?</kbd> 本帮助</span><span><kbd>Esc</kbd> 取消 / 关闭</span>
+      <span><kbd>W</kbd> 墙段</span><span><kbd>S</kbd> 团队出生区</span>
+      <span><kbd>E</kbd> 橡皮</span><span><kbd>H</kbd> 抓手</span>
+      <span><kbd>空格</kbd> + 拖拽 平移</span><span><kbd>滚轮</kbd> 缩放</span>
+      <span><kbd>F</kbd> 适应窗口</span><span><kbd>Alt</kbd> 临时关闭吸附</span>
+      <span><kbd>Shift</kbd> 方向键 / 旋转大步</span><span><kbd>Ctrl+Z</kbd> 撤销</span>
+      <span><kbd>Ctrl+Shift+Z</kbd> 重做</span><span><kbd>Ctrl+D</kbd> 复制</span>
+      <span><kbd>Delete</kbd> 删除</span><span><kbd>方向键</kbd> 微移 1px</span>
+      <span><kbd>[</kbd> <kbd>]</kbd> 旋转</span><span><kbd>0</kbd> 角度归零</span>
+      <span><kbd>Ctrl+S</kbd> 导出</span><span><kbd>?</kbd> 本帮助</span>
+      <span><kbd>Esc</kbd> 取消 / 关闭</span>
     </div>
     <div class="ed-modal-actions">
       <button class="ed-btn ed-btn-primary" type="button" data-close>知道了</button>
