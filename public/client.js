@@ -2995,7 +2995,8 @@
   // ---------- 视野跟随 ----------
   // 视野永远保持 3:2：视口固定 720×480 世界像素（9×6 格，正好等于最小档地图，
   // 见 camera.js），画布也固定按 960×640 渲染。不管屏幕多大、地图是什么比例，
-  // 游戏窗口的形状都不会变；画面中心始终跟着自己的坦克走，贴到地图边缘时视口夹紧。
+  // 游戏窗口的形状都不会变；画面中心逐渐追着自己的坦克走（平滑跟随，见下），
+  // 贴到地图边缘时视口夹紧。
   // 阵亡后先保持跟随视角 2 秒（镜头停在阵亡位置），再用过渡动画拉远到整张地图；
   // 复活时再用过渡动画推回坦克。观战者没有坦克，始终看全图。
   // 全图视野会把整张地图装进一个 3:2 的矩形里：非 3:2 的自定义地图会在地图外留边，
@@ -3006,11 +3007,22 @@
   const DEATH_FULL_VIEW_DELAY = 2000; // 阵亡后保持跟随视角的时长（ms）
   const VIEW_ZOOM_OUT_MS = 600;       // 切到全图的过渡时长（阵亡拉远 / 手动切换）
   const VIEW_ZOOM_IN_MS = 500;        // 切回跟随的过渡时长（复活推近 / 手动切换）
+  // 跟随平滑：普通移动时视口不直接贴在坦克上，而是按指数曲线逐渐追上去，
+  // 于是移动中坦克会暂时偏离画面中心（100px/s 时稳态落后约 48px，加速道具约 72px），
+  // 停下后约 1 秒滑回正中。τ 越大镜头越"拖"，调手感只改这一个常量。
+  const FOLLOW_SMOOTH_TAU_MS = 500;   // 跟随追赶的时间常数（ms）
+  // 镜头最多落后坦克多少世界像素。正常移动（含加速）都碰不到，
+  // 只兜底瞬移 / 丢包合并 / 切后台回来，保证坦克永远不会被甩出画面。
+  const FOLLOW_MAX_LAG_X = 110;
+  const FOLLOW_MAX_LAG_Y = 80;
+  // 两帧间隔超过这个值就按这个值算：切后台回来不会一次瞬移到位，而是接着追。
+  const FOLLOW_MAX_STEP_MS = 100;
   let selfDeadSince = null;   // 自己阵亡的时刻（performance.now()），活着时为 null
   let selfAlivePrev = null;   // 上一帧自己是否存活，用来检测"刚阵亡 / 刚复活"
   let cameraMode = null;      // 'follow' | 'full'：模式变化时启动过渡动画
   let cameraTransition = null; // { from, start, duration }：视口矩形插值过渡
-  let lastCameraView = null;   // 上一帧实际使用的视口，作为下一次过渡的起点
+  let lastCameraView = null;   // 上一帧实际使用的视口：既是过渡起点，也是平滑的追赶状态
+  let lastCameraAt = 0;        // 上一帧相机时刻（performance.now()），0 表示还没画过
   let fullViewManual = false;  // 玩家手动切到全图视野（活着时才能切换；阵亡后保持，新回合复位）
 
   // 自己存活状态变化：刚阵亡记下时刻（2 秒后才拉远到全图），刚复活清掉。
@@ -3031,6 +3043,7 @@
     cameraMode = null;
     cameraTransition = null;
     lastCameraView = null;
+    lastCameraAt = 0;
     fullViewManual = false;
     updateViewToggleUi();
   }
@@ -3046,16 +3059,22 @@
 
   // 本帧应该用哪种视角。view 是视口矩形：跟随 = 720×480；
   // 全图 = 完整包含世界、且同样保持 3:2 的矩形（非 3:2 地图会在地图外留边）。
+  // focus 是跟随模式下"应该出现在画面中心"的点（坦克位置），平滑跟随用它做安全绳；
+  // 全图模式没有中心点，focus 为 null。
   // 手动全图优先，并且阵亡后继续保持（否则会先被拉近到尸体再拉远，镜头来回抖一下）；
   // 没有手动全图时：活着跟随；阵亡后前 2 秒停在阵亡位置，之后自动拉远到全图。
   function desiredCamera(now) {
     const self = tanks.find((t) => t.id === myId);
-    if (spectating || !self) return { mode: 'full', view: TankCamera.fullView(worldW, worldH) };
-    if (fullViewManual) return { mode: 'full', view: TankCamera.fullView(worldW, worldH) };
+    if (spectating || !self) return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
+    if (fullViewManual) return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
     if (!self.alive && selfDeadSince !== null && now - selfDeadSince >= DEATH_FULL_VIEW_DELAY) {
-      return { mode: 'full', view: TankCamera.fullView(worldW, worldH) };
+      return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
     }
-    return { mode: 'follow', view: TankCamera.computeView(self.x, self.y, worldW, worldH) };
+    return {
+      mode: 'follow',
+      view: TankCamera.computeView(self.x, self.y, worldW, worldH),
+      focus: { x: self.x, y: self.y },
+    };
   }
 
   // V 键 / 移动端视野按钮：活着时在全图与跟随之间切换。
@@ -3080,9 +3099,9 @@
 
     // 视野跟随：把视口铺满整个画布，之后所有世界坐标绘制都自动跟着走。
     // 暗黑遮罩内部也使用同一个相机变换来挖洞，所以视野边界和场景完全对齐。
-    // 正常移动时视口直接贴着坦克，不做平滑（坦克始终在画面中心）；
-    // 只在"跟随 ⇄ 全图"的模式切换时（阵亡拉远 / 复活推近 / 手动切换），
-    // 对视口矩形做缓入缓出的插值缩放。
+    // 普通移动时视口不直接贴在坦克上，而是按指数曲线逐渐追上去（坦克会暂时偏离
+    // 画面中心，停下后约 1 秒滑回正中）；"跟随 ⇄ 全图"的模式切换（阵亡拉远 /
+    // 复活推近 / 手动切换）仍走缓入缓出的矩形插值，两者不叠加。
     const desired = desiredCamera(now);
     if (desired.mode !== cameraMode) {
       if (cameraMode !== null && lastCameraView) {
@@ -3102,8 +3121,25 @@
       const p = clampNum((now - cameraTransition.start) / cameraTransition.duration, 0, 1);
       view = TankCamera.lerpView(cameraTransition.from, view, TankCamera.easeInOutCubic(p));
       if (p >= 1) cameraTransition = null;
+    } else if (desired.mode === 'follow' && lastCameraView) {
+      // 跟随平滑：视口向"以坦克为中心的目标视口"指数逼近。
+      // 模式切换的过渡优先（这里不叠加，否则会双重滞后）；过渡结束后的第一帧
+      // 以过渡终点为起点接着平滑，所以交接处不会跳变。
+      const dt = lastCameraAt > 0 ? clampNum(now - lastCameraAt, 0, FOLLOW_MAX_STEP_MS) : 0;
+      view = TankCamera.followView(lastCameraView, view, dt, FOLLOW_SMOOTH_TAU_MS);
+      // 安全绳：落后超过上限（瞬移 / 丢包合并 / 切后台回来）就把镜头拉回，
+      // 再按地图边界夹紧——平滑出来的视口和直接跟随遵守同一套边界规则。
+      view = TankCamera.leashView(
+        view,
+        desired.focus.x,
+        desired.focus.y,
+        FOLLOW_MAX_LAG_X,
+        FOLLOW_MAX_LAG_Y
+      );
+      view = TankCamera.clampView(view, worldW, worldH);
     }
     lastCameraView = view;
+    lastCameraAt = now;
 
     const camera = TankCamera.computeTransform(view, canvas.width, canvas.height);
     ctx.setTransform(camera.scale, 0, 0, camera.scale, camera.tx, camera.ty);

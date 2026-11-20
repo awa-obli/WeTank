@@ -5,7 +5,8 @@
 //   1. 跟随视口固定为 720×480，全图视口也始终保持 3:2（与地图比例无关）；
 //   2. 视口以坦克为中心；碰到地图边界夹紧；地图不比视口大时整图居中；
 //   3. 目标坐标缺失/非法时有安全回退；
-//   4. 世界坐标视口 → 固定 3:2 画布的变换：铺满画布、非 3:2 地图完整可见。
+//   4. 世界坐标视口 → 固定 3:2 画布的变换：铺满画布、非 3:2 地图完整可见；
+//   5. 平滑跟随：指数系数与帧率无关、单调收敛不过冲、安全绳与边界夹紧。
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,6 +20,10 @@ const {
   fullView,
   lerpView,
   easeInOutCubic,
+  dampFactor,
+  followView,
+  leashView,
+  clampView,
 } = require('../public/camera');
 
 const ASPECT = VIEW_W / VIEW_H; // 3:2 = 1.5
@@ -234,4 +239,129 @@ test('缓入缓出：0→0、1→1、中点对称、单调递增', () => {
     assert.ok(v >= prev - 1e-12, `t=${t} 应单调`);
     prev = v;
   }
+});
+
+// ---------- 平滑跟随（视野追赶） ----------
+
+test('指数系数：dt=0 / 非法 dt 不移动，τ=1 个时间常数走掉 1-1/e', () => {
+  assert.equal(dampFactor(0, 500), 0);
+  assert.equal(dampFactor(-16, 500), 0);
+  assert.equal(dampFactor(NaN, 500), 0);
+  assert.equal(dampFactor(Infinity, 500), 0); // 非有限数按 0 处理，不产生 NaN
+  close(dampFactor(500, 500), 1 - Math.exp(-1), '1τ ');
+  assert.ok(dampFactor(500, 0) > 0.999, 'τ 非法时退化为几乎立即追上，而不是 NaN');
+  assert.ok(dampFactor(500, NaN) > 0.999);
+  assert.ok(dampFactor(5000, 500) > 0.999);
+});
+
+test('追赶速度与帧率无关：两个 16ms 帧和一帧 32ms 走掉相同的剩余距离', () => {
+  const tau = 500;
+  for (const dt of [6, 16, 33, 100]) {
+    const remainTwo = (1 - dampFactor(dt / 2, tau)) ** 2;
+    const remainOne = 1 - dampFactor(dt, tau);
+    close(remainTwo, remainOne, `dt=${dt} `, 1e-12);
+  }
+});
+
+test('平滑跟随：dt=0 严格不动、大 dt 逼近目标且永远不越过', () => {
+  const prev = { x: 0, y: 0, w: VIEW_W, h: VIEW_H };
+  const target = { x: 200, y: 100, w: VIEW_W, h: VIEW_H };
+  assert.deepEqual(followView(prev, target, 0, 500), prev);
+  assert.deepEqual(followView(prev, target, -100, 500), prev);
+  const far = followView(prev, target, 10000, 500);
+  assert.ok(far.x > 199.99 && far.x <= 200, `x 应逼近但不越过: ${far.x}`);
+  assert.ok(far.y > 99.99 && far.y <= 100, `y 应逼近但不越过: ${far.y}`);
+  // 连续帧：每帧都更接近目标，且始终夹在起点和目标之间（不过冲）
+  let view = prev;
+  let last = Infinity;
+  for (let i = 0; i < 100; i++) {
+    view = followView(view, target, 33, 500);
+    const dist = Math.hypot(target.x - view.x, target.y - view.y);
+    assert.ok(dist <= last, `第 ${i} 帧应更接近目标`);
+    assert.ok(view.x >= 0 && view.x <= target.x, `x 越界: ${view.x}`);
+    assert.ok(view.y >= 0 && view.y <= target.y, `y 越界: ${view.y}`);
+    last = dist;
+  }
+  assert.ok(last < 1, `100 帧（约 3.3s）后应基本追上，剩余 ${last}`);
+  // 跟随视口尺寸固定，平滑只动位置
+  assert.equal(view.w, VIEW_W);
+  assert.equal(view.h, VIEW_H);
+});
+
+test('安全绳：偏移超过上限才拉回，未超过时原样返回', () => {
+  const view = { x: 0, y: 0, w: VIEW_W, h: VIEW_H }; // 中心 (360, 240)
+  assert.deepEqual(leashView(view, 410, 200, 110, 80), view); // 偏移仅 (50, -40)
+  const pulled = leashView(view, 600, 240, 110, 80);
+  close(pulled.x + VIEW_W / 2, 490, 'x 拉到上限 ');
+  close(pulled.y, 0, 'y 未超限应不动 ');
+  const pulledY = leashView(view, 360, 0, 110, 80);
+  close(pulledY.y + VIEW_H / 2, 80, 'y 拉到上限 ');
+  // 目标点非法：原样返回，不产生 NaN
+  assert.deepEqual(leashView(view, NaN, 240, 110, 80), view);
+  // 上限非法：退回半屏兜底，不会把视口锁死在中心
+  close(leashView(view, 900, 240, NaN, NaN).x + VIEW_W / 2, 540, '兜底上限 ');
+});
+
+test('平滑视口按地图边界夹紧，结果与 computeView 完全一致', () => {
+  for (const map of MAPS) {
+    const targets = [
+      [0, 0],
+      [map.w / 2, map.h / 2],
+      [map.w, map.h],
+      [-300, map.h + 300],
+    ];
+    for (const [tx, ty] of targets) {
+      // 模拟"视口中心正好在坦克位置"的平滑状态，再交给 clampView
+      const raw = { x: tx - VIEW_W / 2, y: ty - VIEW_H / 2, w: VIEW_W, h: VIEW_H };
+      assert.deepEqual(
+        clampView(raw, map.w, map.h),
+        computeView(tx, ty, map.w, map.h),
+        `${map.name} @${tx},${ty} `
+      );
+    }
+  }
+  // 世界尺寸还没拿到时原样返回，不跳到左上角
+  const raw = { x: 123, y: 45, w: VIEW_W, h: VIEW_H };
+  assert.deepEqual(clampView(raw, NaN, undefined), raw);
+});
+
+test('安全绳兜底瞬移：坦克一帧跳 500px 时镜头被限制在 110px 落后以内', () => {
+  const step = 1000 / 30;
+  let view = computeView(1000, 600, 2400, 1200);
+  const target = computeView(1500, 600, 2400, 1200);
+  view = followView(view, target, step, 500);
+  const before = 1500 - (view.x + VIEW_W / 2);
+  assert.ok(before > 400, `拉回前应远远落后: ${before}`);
+  view = leashView(view, 1500, 600, 110, 80);
+  close(1500 - (view.x + VIEW_W / 2), 110, '拉回后的落后 ');
+});
+
+test('模拟 30Hz 前进：稳态落后约 48px、停下后回中、坦克始终在画面内', () => {
+  const world = { w: 2000, h: 1200 };
+  const tau = 500;
+  const speed = 100;       // px/s
+  const step = 1000 / 30;  // 30Hz 的 state 帧
+  const followStep = (view, tankX) =>
+    clampView(leashView(followView(view, computeView(tankX, 600, world.w, world.h), step, tau), tankX, 600, 110, 80), world.w, world.h);
+
+  let tankX = 1000;
+  let view = computeView(tankX, 600, world.w, world.h);
+  const lags = [];
+  for (let i = 0; i < 90; i++) {
+    tankX += (speed * step) / 1000;
+    view = followStep(view, tankX);
+    lags.push(tankX - (view.x + VIEW_W / 2));
+  }
+  const steady = lags[lags.length - 1];
+  assert.ok(steady > 40 && steady < 55, `稳态落后应约 48px，实际 ${steady}`);
+  assert.ok(lags.every((lag) => lag <= 110 + 1e-9), '安全绳不应在正常移动时触发');
+
+  // 停下后继续按 30Hz 跑 1.5 秒，镜头应基本回到正中心（"暂时偏离"而非永久偏移）
+  for (let i = 0; i < 45; i++) view = followStep(view, tankX);
+  const rest = tankX - (view.x + VIEW_W / 2);
+  assert.ok(Math.abs(rest) < 6, `停下 1.5s 后应基本回中，实际偏移 ${rest}`);
+
+  // 视口始终不越出地图
+  assert.ok(view.x >= 0 && view.x + VIEW_W <= world.w, `视口 x 越界: ${view.x}`);
+  assert.ok(view.y >= 0 && view.y + VIEW_H <= world.h, `视口 y 越界: ${view.y}`);
 });

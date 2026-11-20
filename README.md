@@ -86,7 +86,7 @@ public/style.css        全局样式：首屏、设置、房间、大厅、HUD �
 public/client.js        前端主逻辑：WebSocket 连接、房间与对局状态、Canvas 渲染、键鼠与触屏输入
 public/map-core.js      共享地图几何：净空检测、可达区域、自由点采样、自定义图校验
 public/vision.js        暗黑模式视野：射线求交、墙体遮挡与可见多边形
-public/camera.js        视野跟随：固定 720×480 世界视口与画布变换
+public/camera.js        视野跟随：固定 720×480 世界视口、平滑追赶与画布变换
 public/minimap.js       小地图：世界 → 小地图的等比布局与坐标映射
 public/editor.html      地图编辑器页面：绘制、校验与导入导出
 public/editor.css       地图编辑器样式
