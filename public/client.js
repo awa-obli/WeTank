@@ -164,6 +164,9 @@
   const MIN_WIN_SCORE = 1;
   const MAX_WIN_SCORE = 10;
   let maze = null;
+  // 当前对局的地图 UI 主题（由 TankTheme.buildMapTheme 生成）；画布里的深色描边/
+  // 底板也用它，保证自定义地图不会在车体、血条、小地图上继续露出旧深绿。
+  let gameTheme = null;
   // 暗黑模式："填黑 → 挖洞"用的离屏遮罩；墙体阴影每帧由 maze.rects 现算。
   let darkMaskCanvas = null;
   let darkMaskCtx = null;
@@ -609,6 +612,9 @@
 
       case 'game_start':
         maze = msg.maze;
+        // 先按这张图的 wall/floor 推导游戏内 UI 主题，再 showView，避免先闪一帧旧绿色。
+        // 变量只写到 #view-game 上：大厅、房间列表继续用全局固定色板。
+        applyMapTheme();
         worldW = msg.worldW;
         worldH = msg.worldH;
         mapType = msg.mapType || mapType;
@@ -1919,7 +1925,44 @@
     };
   }
 
-  // 昵称颜色跟着地板走：浅色地板用黑字，深色地板用白字。
+  // 游戏内 UI 主题：色相/饱和度取自当前地图，明暗层级由 TankTheme 统一推导。
+  // 只覆盖 #view-game 上的 CSS 变量，所以大厅/房间列表/设置页仍保持原来的固定色板；
+  // 语义色（血量、红蓝队、得分黄、据点/道具）不在这里，继续走全局 --green/--red/--blue/--yellow。
+  function applyMapTheme() {
+    const themeApi = window.TankTheme;
+    if (!themeApi || typeof themeApi.buildMapTheme !== 'function') return;
+    const palette = themeApi.buildMapTheme(mapColors());
+    gameTheme = palette;
+    const style = views.game.style;
+    style.setProperty('--bg', palette.bg);
+    style.setProperty('--panel', palette.panel);
+    style.setProperty('--panel-2', palette.panel2);
+    style.setProperty('--ink', palette.ink);
+    style.setProperty('--text', palette.text);
+    style.setProperty('--muted', palette.muted);
+    // 半透明底板（触屏控件）和阴影需要纯 RGB 分量，才能保持原来的透明度层级；
+    // 这里不靠加一层深色描边/深底来压对比度，颜色本身已经过对比度校验。
+    style.setProperty('--game-panel-rgb', palette.rgb.panel);
+    style.setProperty('--game-ink-rgb', palette.rgb.ink);
+    style.setProperty('--game-text-rgb', palette.rgb.text);
+    // 开局公告/观战/复活条使用不透明的主题深色，文字对比度不随地图明暗变化。
+    style.setProperty('--game-banner', palette.banner);
+    // 画布底色直接使用地图自己的 floor，和场景无缝衔接。
+    style.setProperty('--game-floor', palette.floor);
+  }
+
+  // 画布里的深色描边/底板统一走主题 ink：默认图仍是原来的 #06110F，
+  // 自定义图则变成同色相的很深一档，不会在棕/紫地图上留下绿边。
+  function gameInkHex() {
+    return gameTheme ? gameTheme.ink : DEFAULT_WALL_COLOR;
+  }
+
+  function gameInkRgba(alpha) {
+    const rgb = gameTheme ? gameTheme.rgb.ink : '6, 17, 15';
+    return `rgba(${rgb}, ${alpha})`;
+  }
+
+  // 昵称颜色跟着地板走：浅色地板用深色字，深色地板用浅色字。
   // 暗黑模式下墙体统一画成纯黑，昵称仍然按地板判断，避免浅色图整片看不清。
   // 亮度公式与 map-core.colorLuminance 一致（WCAG 相对亮度）。
   function hexLuminance(value) {
@@ -1932,8 +1975,15 @@
     return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
   }
 
+  // 浅色地板用主题 ink 当字色，深色地板用主题 text；两者都来自当前地图色相，
+  // 默认图分别等于原来的 #06110F / #F2FBF9，观感不变。
+  function labelUsesDarkText() {
+    return hexLuminance(mapColors().floor) > 0.45;
+  }
+
   function labelTextColor() {
-    return hexLuminance(mapColors().floor) > 0.45 ? '#06110F' : '#F2FBF9';
+    if (labelUsesDarkText()) return gameInkHex();
+    return gameTheme ? gameTheme.text : '#F2FBF9';
   }
 
   // 墙体统一按服务端下发的 rects 画：每面墙都是"中心 + 半宽高 + 角度"，
@@ -2051,8 +2101,8 @@
     const color = hpColor(hp / total);
 
     ctx.save();
-    // 深色背板：无论压在绿色地面、白色名字还是特效上都看得清
-    ctx.fillStyle = '#06110F';
+    // 深色背板：用主题 ink，压在绿色地面、白色名字还是特效上都看得清
+    ctx.fillStyle = gameInkHex();
     ctx.beginPath();
     ctx.roundRect(x0 - 2, y - 2, barW + 4, 9, 3);
     ctx.fill();
@@ -2073,9 +2123,10 @@
     const textColor = labelTextColor();
     ctx.fillStyle = textColor;
     // 名字可能压到墙上：用相反色描一圈细边，浅色地板和深色墙都能看清。
-    ctx.strokeStyle = textColor === '#06110F'
+    // 深色那一侧同样跟随主题 ink，避免棕/紫地图的昵称边还是绿色。
+    ctx.strokeStyle = labelUsesDarkText()
       ? 'rgba(242, 251, 249, 0.85)'
-      : 'rgba(6, 17, 15, 0.85)';
+      : gameInkRgba(0.85);
     ctx.lineWidth = 2.5;
     ctx.lineJoin = 'round';
     ctx.font = '600 13px Inter, sans-serif';
@@ -2112,7 +2163,7 @@
     if (t.invisible && isSelf) ctx.globalAlpha *= SELF_INVISIBLE_ALPHA;
     ctx.rotate(t.angle);
 
-    ctx.strokeStyle = '#06110F';
+    ctx.strokeStyle = gameInkHex();
     ctx.lineWidth = 3;
 
     // 重生动画：从 5 倍大小、完全透明开始，一边收缩一边淡入到正常大小。
@@ -2135,7 +2186,7 @@
     ctx.stroke();
 
     // 炮管（叠在车身之上，从中心向车头方向伸出；根部会被后画的炮塔圆盘盖住）
-    ctx.fillStyle = '#06110F';
+    ctx.fillStyle = gameInkHex();
     ctx.fillRect(0, -4, 24, 8);
 
     // 三连发就绪：主炮管两侧各加一根短侧炮管，视觉上变成三管炮，
@@ -2151,7 +2202,7 @@
       ctx.translate(26, 0);
       ctx.rotate(Math.PI / 4);
       ctx.fillStyle = ITEM_COLORS.homing;
-      ctx.strokeStyle = '#06110F';
+      ctx.strokeStyle = gameInkHex();
       ctx.lineWidth = 2;
       ctx.fillRect(-5, -5, 10, 10);
       ctx.strokeRect(-5, -5, 10, 10);
@@ -2162,7 +2213,7 @@
       ctx.save();
       ctx.translate(19, 0);
       ctx.fillStyle = ITEM_COLORS.laser;
-      ctx.strokeStyle = '#06110F';
+      ctx.strokeStyle = gameInkHex();
       ctx.lineWidth = 2;
       ctx.fillRect(-2, -7, 5, 14);
       ctx.strokeRect(-2, -7, 5, 14);
@@ -2271,7 +2322,7 @@
     if (self.invisible) ctx.globalAlpha *= SELF_INVISIBLE_ALPHA; // 自己隐身时角标跟着半透明
 
     // 空弹只保留静态红边提示，不做闪烁/脉冲动画
-    ctx.fillStyle = 'rgba(6, 17, 15, 0.80)';
+    ctx.fillStyle = gameInkRgba(0.80);
     ctx.beginPath();
     ctx.roundRect(bx, by, badgeW, AMMO_BADGE_H, 5);
     ctx.fill();
@@ -2330,7 +2381,7 @@
     ctx.beginPath();
     ctx.arc(b.x, b.y, 4, 0, Math.PI * 2);
     ctx.fillStyle = b.homing ? ITEM_COLORS.homing : '#F2FBF9';
-    ctx.strokeStyle = '#06110F';
+    ctx.strokeStyle = gameInkHex();
     ctx.lineWidth = 2;
     ctx.fill();
     ctx.stroke();
@@ -2362,7 +2413,7 @@
       ctx.globalAlpha = Math.max(0, 1 - t);
 
       // 飞散的坦克碎片，用坦克自身颜色 + 统一的深色描边，贴合整体扁平描边风格
-      ctx.strokeStyle = '#06110F';
+      ctx.strokeStyle = gameInkHex();
       ctx.lineWidth = 2;
       ctx.fillStyle = e.color;
       e.particles.forEach((p) => {
@@ -2601,12 +2652,12 @@
       ctx.beginPath();
       ctx.arc(0, 0, ITEM_ICON_RADIUS, 0, Math.PI * 2);
       ctx.fillStyle = color;
-      ctx.strokeStyle = '#06110F';
+      ctx.strokeStyle = gameInkHex();
       ctx.lineWidth = 2.5;
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#06110F';
+      ctx.fillStyle = gameInkHex();
       ctx.font = '800 13px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -2640,7 +2691,7 @@
       ctx.lineTo(-sideX, shoulderY);
       ctx.closePath();
       ctx.fillStyle = DIAMOND_COLOR;
-      ctx.strokeStyle = '#06110F';
+      ctx.strokeStyle = gameInkHex();
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       ctx.fill();
@@ -2655,7 +2706,7 @@
       ctx.closePath();
       ctx.fillStyle = '#A9E9FF';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(6, 17, 15, 0.45)';
+      ctx.strokeStyle = gameInkRgba(0.45);
       ctx.lineWidth = 1.25;
       ctx.stroke();
 
@@ -2812,7 +2863,6 @@
   //     视野边界、墙角遮挡和主画面完全一致；自己最后画在黑幕之上，永不被遮。
   // 观战者没有自己的坦克，按"看全图"处理（主画面本来就不套黑幕）。
   const MINIMAP_PAD = 6;             // 地图四周留白（小地图像素）
-  const MINIMAP_BG = '#06110F';      // 地图外与暗黑遮罩同色：暗黑模式下图外和黑幕无缝衔接
   const MINIMAP_DOT_MIN = 6;         // 玩家圆点最小半径，小地图缩小时也不会踩不到
   const MINIMAP_DOT_SCALE = 1.25;    // 圆点相对坦克实际半径的放大倍数：小地图上比车身略大更好认
   let minimapMaskCanvas = null;      // 小地图的暗黑遮罩离屏画布（与小地图等大）
@@ -2880,7 +2930,7 @@
         c.arc(p.x, p.y, r, 0, Math.PI * 2);
         c.fillStyle = DIAMOND_COLOR;
         c.fill();
-        c.strokeStyle = '#06110F';
+        c.strokeStyle = gameInkHex();
         c.lineWidth = 1;
         c.stroke();
       }
@@ -2896,7 +2946,7 @@
     c.arc(p.x, p.y, r, 0, Math.PI * 2);
     c.fillStyle = displayColor(t);
     c.fill();
-    c.strokeStyle = isSelf ? '#F2FBF9' : '#06110F';
+    c.strokeStyle = isSelf ? '#F2FBF9' : gameInkHex();
     c.lineWidth = isSelf ? 2 : 1.5;
     c.stroke();
     if (!isSelf) return;
@@ -2920,8 +2970,8 @@
     const idealMini = TankMinimap.toMiniPolygon(layout, ideal);
     if (idealMini.length < 3) {
       // 理论上不会发生（暗黑模式下自己一定活着且视野参数合法）；
-      // 万一几何退化，直接整块涂黑，绝不能把全图露出来。
-      c.fillStyle = MINIMAP_BG;
+      // 万一几何退化，直接整块涂成主题深色，绝不能把全图露出来。
+      c.fillStyle = gameInkHex();
       c.fillRect(0, 0, width, height);
       return;
     }
@@ -2931,7 +2981,7 @@
     mask.globalCompositeOperation = 'source-over';
     mask.globalAlpha = 1;
     mask.clearRect(0, 0, width, height);
-    mask.fillStyle = MINIMAP_BG;
+    mask.fillStyle = gameInkHex();
     mask.fillRect(0, 0, width, height);
 
     mask.globalCompositeOperation = 'destination-out';
@@ -2963,9 +3013,8 @@
     const layout = TankMinimap.computeLayout(worldW, worldH, width, height, MINIMAP_PAD);
     const colors = mapColors();
 
-    // 整块画布先铺地图外的深色（也和暗黑遮罩同色），再铺地图地板；
-    // 这样暗黑模式下图外留白和大片黑幕看起来是连成一片的。
-    c.fillStyle = MINIMAP_BG;
+    // 整块画布先铺主题深色，再铺地图地板；暗黑模式下图外留白和视野外区域连成一片。
+    c.fillStyle = gameInkHex();
     c.fillRect(0, 0, width, height);
     c.fillStyle = colors.floor;
     c.fillRect(layout.x, layout.y, layout.w, layout.h);
@@ -3093,8 +3142,8 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     // 画布固定 3:2；非 3:2 地图的全图视野会在画面里留出一圈地图外区域，
-    // 这里先铺成和小地图一样的深色底，地图地板稍后按世界矩形单独绘制。
-    ctx.fillStyle = '#06110F';
+    // 这里先铺成主题 ink，地图地板稍后按世界矩形单独绘制。
+    ctx.fillStyle = gameInkHex();
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // 视野跟随：把视口铺满整个画布，之后所有世界坐标绘制都自动跟着走。

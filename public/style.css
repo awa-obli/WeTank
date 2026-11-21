@@ -640,6 +640,21 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 }
 
 /* ---------- 游戏界面 ---------- */
+/* 游戏视图的主题变量由 client.js 在 game_start 时写到 #view-game 行内样式；
+   下面的默认值就是改版前的固定色板，未开局或脚本未加载时行为不变。
+   --game-* 是只给游戏内用的派生色/透明度分量，不会污染大厅、房间列表等其它视图。 */
+#view-game {
+  --game-panel-rgb: 18, 56, 50;
+  --game-ink-rgb: 6, 17, 15;
+  --game-text-rgb: 242, 251, 249;
+  --game-banner: #0A1B18;
+  --game-floor: #1B4B43;
+  /* 画布外（游戏页四周）的底色也跟着当前地图；不再露出全局深绿。 */
+  background: var(--bg);
+  /* 文字颜色也必须在这里重新取值：body 上算好的 color 不会因为子元素
+     覆盖了 --text 而重新计算，否则 HUD/结算卡片会继续用全局旧白色。 */
+  color: var(--text);
+}
 .game-wrap { width: 100%; max-width: 960px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 
 .hud {
@@ -724,7 +739,7 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 .canvas-shell { position: relative; width: 100%; max-width: 960px; }
 #game-canvas {
   width: 100%; height: auto; display: block;
-  background: #1B4B43;
+  background: var(--game-floor);
   border-radius: 12px;
 }
 /* 小地图：画布右上角的覆盖层。内部固定 480×320（小地图恒为 3:2，地图按短边等比放入），
@@ -739,10 +754,10 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   box-sizing: content-box; /* 边框不占画布内容区，保证 480×320 正好显示成 3:2 */
   width: 150px;
   height: 100px;
-  background: #06110F;
-  border: 2px solid rgba(242, 251, 249, 0.36);
+  background: var(--ink);
+  border: 2px solid rgba(var(--game-text-rgb), 0.36);
   border-radius: 8px;
-  box-shadow: 3px 3px 0 rgba(6, 17, 15, 0.45);
+  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.45);
   pointer-events: none;
   opacity: 0.8;
 }
@@ -759,9 +774,10 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   display: flex; align-items: center; gap: 6px;
   max-width: calc(100% - 24px);
   padding: 7px 14px;
-  background: rgba(6, 17, 15, 0.82);
+  /* 不透明主题深色：文字对比度由 TankTheme 保证，不依赖地图明暗。 */
+  background: var(--game-banner);
   border: 2px solid rgba(255, 214, 10, 0.5); border-radius: 8px;
-  box-shadow: 3px 3px 0 rgba(6, 17, 15, 0.35);
+  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.35);
   color: var(--text); font-size: 13px; font-weight: 700;
   white-space: nowrap; overflow: hidden;
   pointer-events: none;
@@ -785,7 +801,7 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
   max-width: calc(100% - 24px);
   padding: 6px 14px;
-  background: rgba(6, 17, 15, 0.82);
+  background: var(--game-banner);
   border: 2px dashed var(--muted); border-radius: 999px;
   color: var(--muted); font-size: 13px; font-weight: 700;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -797,7 +813,7 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
   z-index: 6; max-width: calc(100% - 24px);
   padding: 7px 18px;
-  background: rgba(6, 17, 15, 0.86);
+  background: var(--game-banner);
   border: 2px solid var(--yellow); border-radius: 999px;
   color: var(--yellow);
   font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 800;
@@ -807,7 +823,8 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 
 .overlay {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  background: rgba(6, 17, 15, 0.72); border-radius: 12px;
+  /* 遮罩只负责压暗地图，本身不承载文字；结算文字在下面的实心卡片上，所以保留半透明。 */
+  background: rgba(var(--game-ink-rgb), 0.72); border-radius: 12px;
 }
 .overlay-card {
   background: var(--panel); border: 3px solid var(--ink); border-radius: var(--radius);
@@ -904,9 +921,9 @@ body.is-touch .game-wrap { gap: 8px; }
   width: 128px;
   height: 128px;
   border-radius: 50%;
-  background: rgba(18, 56, 50, 0.55);
+  background: rgba(var(--game-panel-rgb), 0.55);
   border: 3px solid var(--ink);
-  box-shadow: 4px 4px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 4px 4px 0 rgba(var(--game-ink-rgb), 0.4);
   pointer-events: auto;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
@@ -947,10 +964,10 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   pointer-events: auto;
   display: flex; align-items: center; justify-content: center;
   width: 100%; height: 100%;
-  background: rgba(18, 56, 50, 0.55); /* 与摇杆底板同一半透明色，不挡地图 */
+  background: rgba(var(--game-panel-rgb), 0.55); /* 与摇杆底板同一半透明色，不挡地图 */
   color: var(--muted);
   border: 3px solid var(--ink); border-radius: 10px;
-  box-shadow: 3px 3px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.4);
   font-family: 'Space Grotesk', sans-serif; font-size: 20px; font-weight: 700;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
@@ -963,13 +980,13 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
 .dpad-key.active {
   background: rgba(255, 214, 10, 0.85); /* 按下时黄色高亮，和摇杆小球呼应 */
   color: var(--ink);
-  box-shadow: 1px 1px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 1px 1px 0 rgba(var(--game-ink-rgb), 0.4);
   transform: translate(2px, 2px);
 }
 .dpad-hub {
   grid-area: 2 / 2;
   border-radius: 50%;
-  background: rgba(18, 56, 50, 0.35);
+  background: rgba(var(--game-panel-rgb), 0.35);
   border: 3px solid var(--ink);
 }
 
@@ -983,7 +1000,7 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   background: rgba(230, 57, 70, 0.55); /* 半透明，避免整块遮住下面的地图 */
   color: var(--text);
   border: 3px solid var(--ink);
-  box-shadow: 4px 4px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 4px 4px 0 rgba(var(--game-ink-rgb), 0.4);
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 700;
   font-size: 14px;
@@ -994,7 +1011,7 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
 }
 .btn-fire.active {
   background: rgba(255, 92, 102, 0.75); /* 按下时稍微更实一点，给出明确的按压反馈 */
-  box-shadow: 1px 1px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 1px 1px 0 rgba(var(--game-ink-rgb), 0.4);
   transform: translate(3px, 3px);
 }
 
@@ -1006,10 +1023,10 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   width: var(--move-size);
   height: var(--move-size);
   border-radius: 50%;
-  background: rgba(18, 56, 50, 0.55); /* 半透明，静止态用 panel 色系，避免遮挡地图 */
+  background: rgba(var(--game-panel-rgb), 0.55); /* 半透明，静止态用 panel 色系，避免遮挡地图 */
   color: var(--muted);
   border: 3px solid var(--ink);
-  box-shadow: 4px 4px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 4px 4px 0 rgba(var(--game-ink-rgb), 0.4);
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 700;
   font-size: 13px;
@@ -1022,7 +1039,7 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
 .btn-move-toggle.active {
   background: rgba(6, 214, 160, 0.6); /* 移动态改用绿色，一眼区分开当前状态 */
   color: var(--ink);
-  box-shadow: 1px 1px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 1px 1px 0 rgba(var(--game-ink-rgb), 0.4);
   transform: translate(3px, 3px);
 }
 
@@ -1035,10 +1052,10 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   width: var(--move-size);
   height: 34px;
   border-radius: 999px;
-  background: rgba(18, 56, 50, 0.55);
+  background: rgba(var(--game-panel-rgb), 0.55);
   color: var(--muted);
   border: 3px solid var(--ink);
-  box-shadow: 3px 3px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.4);
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 700;
   font-size: 13px;
@@ -1051,7 +1068,7 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
 .btn-view-toggle.active {
   background: rgba(255, 214, 10, 0.62);
   color: var(--ink);
-  box-shadow: 1px 1px 0 rgba(6, 17, 15, 0.4);
+  box-shadow: 1px 1px 0 rgba(var(--game-ink-rgb), 0.4);
   transform: translate(3px, 3px);
 }
 /* 十字键模式没有「移动/静止」按钮，视野切换直接压到开火按钮上方 */
