@@ -174,20 +174,22 @@
   let tanks = [];
   let bullets = [];
   let items = []; // 场上道具：{id, type, x, y}
+  let mines = []; // 地雷：{id, x, y, owner, flying, deployed, arm}；完全部署的只有本人/观战者收得到
   let diamonds = []; // 收集模式的钻石：{id, x, y}
   // 占点模式当前据点：{ id, x, y, radius, progress, ownerId, ownerColor, status }。
   // 其他模式为 null；x/y/radius 在换点时变化，progress 每帧同步。
   let capturePoint = null;
   let pointCaptureFx = []; // 占领完成 / 换点时的扩散圆环特效
   let explosions = []; // 死亡爆炸特效：{x, y, color, startTime}
+  let mineFx = []; // 地雷爆炸特效：{x, y, particles, start}
   let trails = []; // 加速拖尾粒子：{x, y, start}
   let spawnBlockFx = []; // 出生保护格挡火花：{x, y, start}
   let laserFx = []; // 激光光束特效：{points, hits, start}，只活一小段时间
   let laserPreview = null; // 激光就绪时服务端私发的预览折线（只有自己收得到）
   let prevPos = {}; // id -> 上一帧坐标 {x, y}，用来算加速拖尾的运动方向
   let prevShield = {}; // id -> 上一帧是否有护盾，用来检测"护盾刚被打破"这一瞬间
-  const ITEM_COLORS = { shield: '#3A86FF', speed: '#FFD60A', triple: '#E63946', homing: '#B565D8', invisible: '#8FBDB6', repair: '#2ECC71', laser: '#00E5FF', ammo: '#FF8C1A' };
-  const ITEM_GLYPHS = { shield: '盾', speed: '速', triple: '三', homing: '追', invisible: '隐', repair: '修', laser: '光', ammo: '弹' };
+  const ITEM_COLORS = { shield: '#3A86FF', speed: '#FFD60A', triple: '#E63946', homing: '#B565D8', invisible: '#8FBDB6', repair: '#2ECC71', laser: '#00E5FF', ammo: '#FF8C1A', mine: '#B05A3C' };
+  const ITEM_GLYPHS = { shield: '盾', speed: '速', triple: '三', homing: '追', invisible: '隐', repair: '修', laser: '光', ammo: '弹', mine: '雷' };
   // 收集模式的钻石颜色 / 绘制半径，绘制半径与服务端 DIAMOND_RADIUS 保持一致。
   const DIAMOND_COLOR = '#4CC9F0';
   const DIAMOND_ICON_RADIUS = 14;
@@ -646,6 +648,9 @@
         hitFlash = {};
         lastHp = {};
         items = [];
+        // 地雷每回合清空：开局不会有残留的布防地雷。
+        mines = [];
+        mineFx = [];
         // 收集模式：开局钻石由 game_start 下发；其他模式为空数组。
         diamonds = msg.diamonds || [];
         // 占点模式：开局据点由 game_start 下发；其他模式为 null。
@@ -709,6 +714,9 @@
         msg.tanks.forEach((t) => { lastHp[t.id] = t.hp; });
         bullets = msg.bullets;
         items = msg.items || [];
+        // 地雷：服务端已按观看者过滤，完全部署的只会出现在本人（或观战者）的 state 里；
+        // 飞行中/布防倒计时中的雷所有玩家都会收到。
+        mines = Array.isArray(msg.mines) ? msg.mines : [];
         // 收集模式的钻石每帧同步；其他模式为空数组。
         diamonds = msg.diamonds || [];
         // 占点模式：每帧同步据点进度；id 变化说明旧据点被占领、换到新位置了，
@@ -747,6 +755,11 @@
           hits: msg.hits || [],
           start: performance.now(),
         });
+        break;
+
+      case 'mine_explode':
+        // 地雷爆炸：冲击环 + 火花。伤害数字/车身闪白仍由随后的 damage 消息处理。
+        (msg.mines || []).forEach((m) => spawnMineExplosion(m.x, m.y));
         break;
 
       case 'damage':
@@ -1113,10 +1126,12 @@
     tanks = [];
     bullets = [];
     items = [];
+    mines = [];
     diamonds = [];
     capturePoint = null;
     pointCaptureFx = [];
     explosions = [];
+    mineFx = [];
     trails = [];
     spawnBlockFx = [];
     hitSparks = [];
@@ -2207,7 +2222,7 @@
       ctx.restore();
     } else if (t.alive && t.laserReady) {
       // 激光就绪：炮口前端加一个青色发射器标记（竖直发光块），
-      // 直观对应"下一发会射出一条反弹射线"；三者互斥，用完立刻消失。
+      // 直观对应"下一发会射出一条反弹射线"；四者互斥，用完立刻消失。
       ctx.save();
       ctx.translate(19, 0);
       ctx.fillStyle = ITEM_COLORS.laser;
@@ -2215,6 +2230,23 @@
       ctx.lineWidth = 2;
       ctx.fillRect(-2, -7, 5, 14);
       ctx.strokeRect(-2, -7, 5, 14);
+      ctx.restore();
+    } else if (t.alive && t.mineReady) {
+      // 地雷就绪：炮口前端画一个深色地雷盘 + 红色指示灯，
+      // 直观对应"下一发会向前抛出地雷"；与另外三种"下一发"道具互斥。
+      ctx.save();
+      ctx.translate(19, 0);
+      ctx.fillStyle = ITEM_COLORS.mine;
+      ctx.strokeStyle = gameInkHex();
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FF3B30';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
@@ -2673,6 +2705,86 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(ITEM_GLYPHS[it.type] || '?', 0, 1);
+      ctx.restore();
+    });
+  }
+
+  // ---------- 地雷 ----------
+  // 服务端只把"完全部署"的地雷发给本人（观战者除外）；飞行中、布防倒计时中的雷
+  // 所有人都收得到。所以这里收到什么就画什么，只有 deployed 的隐藏雷才半透明。
+  // 造型保持简洁：深色圆盘 + 红色中心点；飞行和布防使用同一套样式。
+  const MINE_ICON_RADIUS = 8;
+  const MINE_HIDDEN_ALPHA = 0.45;
+  const MINE_FX_DURATION = 520;
+  const MINE_FX_PARTICLES = 10;
+
+  function drawMines() {
+    mines.forEach((m) => {
+      const isSelf = myId !== null && m.owner === myId;
+      // 只有完全部署完成（deployed）的雷才是隐藏雷：本人/观战者用半透明画。
+      // 飞行中、布防倒计时中的雷对所有玩家和观战者都可见，保持完全不透明。
+      const hiddenMine = m.deployed === true && (isSelf || spectating);
+
+      ctx.save();
+      ctx.translate(m.x, m.y);
+
+      if (hiddenMine) ctx.globalAlpha *= MINE_HIDDEN_ALPHA;
+
+      ctx.fillStyle = ITEM_COLORS.mine;
+      ctx.strokeStyle = gameInkHex();
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, MINE_ICON_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#FF3B30';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // ---------- 地雷爆炸 ----------
+  function spawnMineExplosion(x, y) {
+    const particles = [];
+    for (let i = 0; i < MINE_FX_PARTICLES; i++) {
+      const angle = (Math.PI * 2 * i) / MINE_FX_PARTICLES + (Math.random() - 0.5) * 0.5;
+      const dist = 18 + Math.random() * 18;
+      particles.push({ angle, dist, size: 2 + Math.random() * 2.5 });
+    }
+    mineFx.push({ x, y, particles, start: performance.now() });
+  }
+
+  function drawMineExplosions(now) {
+    mineFx = mineFx.filter((e) => now - e.start < MINE_FX_DURATION);
+    mineFx.forEach((e) => {
+      const t = Math.min(1, (now - e.start) / MINE_FX_DURATION);
+      ctx.save();
+      // 冲击环
+      ctx.globalAlpha = Math.max(0, 0.9 * (1 - t));
+      ctx.strokeStyle = '#FF8A3D';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, 8 + 40 * t, 0, Math.PI * 2);
+      ctx.stroke();
+      // 中心闪光
+      ctx.globalAlpha = Math.max(0, 0.45 * (1 - t));
+      ctx.fillStyle = '#FFD60A';
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, 14 * (1 - t) + 2, 0, Math.PI * 2);
+      ctx.fill();
+      // 火花
+      ctx.globalAlpha = Math.max(0, 1 - t);
+      ctx.fillStyle = '#FF8A3D';
+      e.particles.forEach((p) => {
+        const px = e.x + Math.cos(p.angle) * p.dist * t;
+        const py = e.y + Math.sin(p.angle) * p.dist * t;
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(0.1, p.size * (1 - t)), 0, Math.PI * 2);
+        ctx.fill();
+      });
       ctx.restore();
     });
   }
@@ -3210,6 +3322,7 @@
 
     drawCapturePoint(); // 压在地板之上、迷宫墙之下：墙体挡住的那一截会被墙盖住
     drawMaze();
+    drawMines(); // 地雷压在地板上、道具/坦克之下
     drawItems();
     drawDiamonds();
     drawLaserPreview();
@@ -3219,6 +3332,7 @@
     bullets.forEach(drawBullet);
     drawLasers(now);
     drawExplosions(now);
+    drawMineExplosions(now);
     drawShieldBreaks(now);
     drawSpawnBlocks(now);
     drawPointCaptureFx(now);

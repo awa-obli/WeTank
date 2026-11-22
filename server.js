@@ -189,8 +189,9 @@ const SPAWN_MATERIALIZE_TIME = 0.75;
 
 // ---------- 道具系统 ----------
 // repair 是血量机制配套的回血道具（维修包），laser 是一次性的反弹射线，
-// ammo 是弹药箱：拾取后直接补满弹药；其余 5 种是原有的增益道具。
-const ITEM_TYPES = ['shield', 'speed', 'triple', 'homing', 'invisible', 'repair', 'laser', 'ammo'];
+// ammo 是弹药箱：拾取后直接补满弹药，mine 是地雷：
+// 拾取后下一发变成向前抛出的一颗地雷；其余 5 种是原有的增益道具。
+const ITEM_TYPES = ['shield', 'speed', 'triple', 'homing', 'invisible', 'repair', 'laser', 'ammo', 'mine'];
 const ITEM_SPAWN_INTERVAL = 15; // 秒，场上无论有多少道具，每隔这么久固定刷新一个新的
 const ITEM_RADIUS = 14; // 拾取判定半径（视觉半径同用这个）
 const SPEED_BOOST_DURATION = 6; // 秒
@@ -198,6 +199,24 @@ const SPEED_BOOST_MULT = 1.5; // 移动 & 转向速度倍率
 const TRIPLE_SPREAD_RAD = (12 * Math.PI) / 180; // 三连发扇形半张角
 const HOMING_TURN_RATE = 3; // rad/s，追踪弹每秒最多能修正的转向角速度
 const INVISIBLE_DURATION = 8; // 秒，隐身持续时间
+
+// 地雷：拾取后"下一发"不再打子弹，而是朝车头方向抛出一颗地雷。
+// 飞行中、以及落地后的布防倒计时中，地雷对所有玩家和观战者可见；
+// 布防倒计时走完（完全部署）后才只私发给本人，对其他玩家完全隐藏。
+// 触发规则：踩中的玩家（队友除外，团队模式无友伤）受到 1 点伤害；自己也会踩炸自己。
+const MINE_RADIUS = 9; // 地雷碰撞/绘制半径
+const MINE_THROW_DISTANCE = 50; // 抛出距离（px，约 0.6 格）
+const MINE_THROW_SPEED = 150; // 飞行速度（px/s），约 0.33 秒落地
+const MINE_ARM_TIME = 0.35; // 落地后的布防时间（秒），期间不会触发
+const MINE_TRIGGER_RADIUS = 9; // 踩中判定半径（加上 TANK_RADIUS 后约 24px）
+const MINE_DAMAGE = 1; // 触发伤害；护盾/出生保护仍按 applyHit 的规则处理
+
+// 地雷是否"完全部署"：落地且布防倒计时归零。只有这种雷才是隐藏雷——
+// 场上其他玩家收不到它的坐标，本人/观战者用半透明绘制。
+// 飞行中、布防倒计时中的雷是公开信息：所有玩家都能收到，客户端不透明绘制。
+function isMineDeployed(m) {
+  return m.state === 'armed' && m.armRemaining <= 0;
+}
 
 // 出生点不再固定四角：每回合由 spawn.js 在全图格心里随机抽取互不重复的位置，
 // 具体规则（只要求不同格、随机朝向）见 startRound 与 spawn.js 的注释。
@@ -230,7 +249,7 @@ function makePlayer(id, name, ws, room) {
     team: null,
     score: 0, x: 0, y: 0, angle: 0, alive: true, hp: room.maxHp, cooldown: 0,
     input: { forward: false, backward: false, left: false, right: false, shoot: false },
-    shield: false, speedBoostRemaining: 0, tripleReady: false, homingReady: false, laserReady: false, invisibleRemaining: 0,
+    shield: false, speedBoostRemaining: 0, tripleReady: false, homingReady: false, laserReady: false, mineReady: false, invisibleRemaining: 0,
     spawnProtectRemaining: 0, spawnAnimRemaining: 0,
     ammo: AMMO_MAX, ammoReloadAcc: 0, ammoPickupGain: 0,
     // 大乱斗专用：阵亡后的复活倒计时（秒），0 表示活着或不在等待复活。
@@ -416,6 +435,11 @@ class Room {
     this.joinCounter = 0; // 按加入顺序递增，用来给没填昵称的玩家生成"玩家 N"这样的默认名
     this.items = []; // 场上道具：{ id, type, x, y }
     this.nextItemId = 1;
+    // 场上地雷：飞行中的 { state:'flying' } 与已布防的 { state:'armed' } 共用一份数组。
+    // 只有"完全部署"（布防倒计时走完）的地雷才只私发给本人（以及观战者），
+    // 飞行中/布防倒计时中的雷所有玩家都能在 state 里收到。
+    this.mines = [];
+    this.nextMineId = 1;
     this.itemSpawnAcc = 0; // 距离上次刷新道具经过的秒数，累计到 ITEM_SPAWN_INTERVAL 就刷一个
     // 收集模式专用：场上钻石 { id, x, y, cellR, cellC }，以及自动刷新计时。
     // 钻石与普通道具分开存：它们不计入道具池，也不会被道具刷新逻辑当成占位。
@@ -479,6 +503,21 @@ class Room {
     // 观战者也要看到完整对局，才能实时观战；他们不在 players 里，不会被判定/计分。
     for (const s of this.spectators.values()) {
       if (s.ws.readyState === WebSocket.OPEN) s.ws.send(data);
+    }
+  }
+
+  // 每帧状态按"观看者"分别序列化：地雷在飞行中和布防倒计时中所有人都能看到，
+  // 完全部署后才只发给本人；观战者拿到全部。地雷坐标因此不会出现在
+  // 其他玩家的协议数据里，而不是发下去再让客户端自己隐藏。
+  // 其余消息（伤害、拾取、激光等）仍然共用一份广播，不受影响。
+  broadcastState() {
+    for (const p of this.players.values()) {
+      if (p.ws.readyState !== WebSocket.OPEN) continue;
+      p.ws.send(JSON.stringify(this.stateMessage(p.id)));
+    }
+    for (const s of this.spectators.values()) {
+      if (s.ws.readyState !== WebSocket.OPEN) continue;
+      s.ws.send(JSON.stringify(this.stateMessage(null)));
     }
   }
 
@@ -552,6 +591,27 @@ class Room {
   // 钻石的公开快照：收集模式之外统一为空数组，客户端无需判断模式。
   diamondList() {
     return this.diamonds.map((d) => ({ id: d.id, x: d.x, y: d.y }));
+  }
+
+  // 地雷的按观看者快照。只有"完全部署"（落地且布防倒计时走完）的地雷才是隐藏雷：
+  //   viewerId === null        → 观战者，返回全部
+  //   viewerId === 某玩家 id   → 飞行中/布防倒计时中的全部可见；完全部署后只返回 owner 是自己的
+  // 其他玩家连"完全部署地雷在哪"都收不到，而不是靠客户端不画。
+  mineList(viewerId = null) {
+    return this.mines
+      .filter((m) => !isMineDeployed(m) || viewerId == null || m.owner === viewerId)
+      .map((m) => ({
+        id: m.id,
+        x: m.x,
+        y: m.y,
+        owner: m.owner,
+        // flying=true：还在空中，所有人可见且不透明。
+        flying: m.state === 'flying',
+        // deployed=true：落地且布防倒计时走完，属于隐藏雷（本人/观战者半透明绘制）。
+        deployed: isMineDeployed(m),
+        // 布防剩余时间（秒）：布防倒计时阶段所有人可见，客户端可用于进度提示。
+        arm: Math.round(Math.max(0, m.armRemaining) * 100) / 100,
+      }));
   }
 
   memberCount() {
@@ -763,8 +823,9 @@ class Room {
     };
   }
 
-  // 公共对局状态；中途加入的观战者也会收到一份同样的快照。
-  stateMessage() {
+  // 对局状态；中途加入的观战者也会收到一份同样的快照。
+  // viewerId 只影响 mines：完全部署的地雷只发给本人，观战者（null）拿到全部。
+  stateMessage(viewerId = null) {
     return {
       type: 'state',
       tanks: [...this.players.values()].map((p) => ({
@@ -786,6 +847,7 @@ class Room {
         tripleReady: p.tripleReady,
         homingReady: p.homingReady,
         laserReady: p.laserReady,
+        mineReady: !!p.mineReady,
         invisible: p.invisibleRemaining > 0,
         // 出生保护剩余秒数（保留 1 位小数）：客户端用它画光环进度弧，
         // 0 表示没有保护；和道具护盾的 shield 字段完全独立。
@@ -799,6 +861,9 @@ class Room {
       })),
       bullets: this.bullets.map((b) => ({ id: b.id, x: b.x, y: b.y, owner: b.owner, homing: b.homing })),
       items: this.items.map((it) => ({ id: it.id, type: it.type, x: it.x, y: it.y })),
+      // 地雷：按 viewerId 过滤，完全部署的只出现在本人的 state 里；
+      // 飞行中/布防倒计时中的所有人都会收到。
+      mines: this.mineList(viewerId),
       // 收集模式的钻石；其他模式为空数组。
       diamonds: this.diamondList(),
       // 占点模式的据点：进度、占领者、争夺/衰减状态；其他模式恒为 null。
@@ -864,6 +929,8 @@ class Room {
     this.bullets = [];
     this.items = [];
     this.itemSpawnAcc = 0;
+    // 地雷是回合内的一次性陷阱：新回合全部清空，避免上一局的隐藏雷跨回合残留。
+    this.mines = [];
     // 收集模式：每局重新摆 2 颗钻石，并清空上一局的自动刷新计时。
     this.diamonds = [];
     this.diamondSpawnAcc = 0;
@@ -949,6 +1016,7 @@ class Room {
       p.tripleReady = false;
       p.homingReady = false;
       p.laserReady = false;
+      p.mineReady = false;
       p.invisibleRemaining = 0;
       // 弹药和血量一样每回合重置：开局满弹，装填进度清零
       p.ammo = AMMO_MAX;
@@ -1230,6 +1298,121 @@ class Room {
     }
   }
 
+  // 计算弹体从坦克中心朝 angle 射出的出生状态：起点 + 速度（可能已因贴墙而反射）。
+  // 从坦克中心向预期炮口做一次圆扫掠；如果这段距离里有墙，出生点就贴到墙面近侧
+  // 并立即反射，避免炮口点直接落在薄墙的另一侧。
+  // 前提：坦克中心本身在墙外（坦克碰撞/出生点已经保证），且所有弹体都走这份逻辑。
+  resolveProjectileSpawn(p, angle, radius, speed) {
+    const muzzleDist = TANK_RADIUS + radius + 2;
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    let x = p.x + dirX * muzzleDist;
+    let y = p.y + dirY * muzzleDist;
+    let vx = dirX * speed;
+    let vy = dirY * speed;
+    const hit = physics.sweepCircleVsRects(
+      p.x, p.y, dirX * muzzleDist, dirY * muzzleDist, radius, this.maze.rects
+    );
+    if (hit) {
+      x = hit.x + hit.nx * physics.DEFAULT_SKIN;
+      y = hit.y + hit.ny * physics.DEFAULT_SKIN;
+      const bounced = physics.reflectVelocity(vx, vy, hit.nx, hit.ny);
+      vx = bounced.vx;
+      vy = bounced.vy;
+    }
+    return { x, y, vx, vy };
+  }
+
+  // 地雷每帧推进：飞行中的先沿路径移动/反弹，飞满距离后落地布防；
+  // 布防完成的再检测是否被踩中。
+  // 返回过滤后的 solidPlayers：本帧被地雷炸死的人不再参与后续道具拾取。
+  updateMines(solidPlayers, damageHits, spawnBlocks) {
+    if (this.mines.length === 0) return solidPlayers;
+
+    const exploded = [];
+    const survivors = [];
+
+    for (const m of this.mines) {
+      if (m.state === 'flying') {
+        // 本帧最多走 MINE_THROW_SPEED * DT，并且不超过剩余抛出距离。
+        // 复用子弹的连续扫掠：碰到墙就按面法线反射，反弹消耗的仍然是抛出距离，
+        // 所以地雷会在几面墙之间弹几下，然后落在抛出距离的终点。
+        const remaining = Math.max(0, MINE_THROW_DISTANCE - m.traveled);
+        const stepDist = Math.min(MINE_THROW_SPEED * DT, remaining);
+        const step = physics.stepBullet(
+          m, MINE_RADIUS, stepDist / MINE_THROW_SPEED, this.maze.rects
+        );
+        m.traveled += stepDist;
+        if (step.stuck) {
+          // 极端几何下无法解算：直接移除，避免地雷卡进墙体形成看不见的陷阱。
+          continue;
+        }
+        if (m.traveled >= MINE_THROW_DISTANCE - 1e-6) {
+          m.state = 'armed';
+          m.armRemaining = MINE_ARM_TIME;
+        }
+        survivors.push(m);
+        continue;
+      }
+
+      // 已布防：先走完布防时间；只有正常对局中才会触发。
+      m.age += DT;
+      if (m.armRemaining > 0) {
+        m.armRemaining = Math.max(0, m.armRemaining - DT);
+      }
+
+      // 贴墙投掷的自保：投掷者离开触发圈之后，这颗雷才重新对他有威胁。
+      // 只影响 owner 本人，其他玩家踩上去仍然照常触发。
+      if (m.ownerClear === false) {
+        const owner = this.players.get(m.owner);
+        const triggerDist = TANK_RADIUS + MINE_TRIGGER_RADIUS;
+        if (!owner || !owner.alive) {
+          m.ownerClear = true;
+        } else {
+          const odx = owner.x - m.x;
+          const ody = owner.y - m.y;
+          if (odx * odx + ody * ody > triggerDist * triggerDist) m.ownerClear = true;
+        }
+      }
+
+      if (this.state !== 'playing' || m.armRemaining > 0) {
+        survivors.push(m);
+        continue;
+      }
+
+      let victim = null;
+      for (const p of solidPlayers) {
+        if (!p.alive) continue;
+        // 团队对抗关闭友伤：队友踩上去不会触发（地雷对队友完全无害）。
+        if (this.teamMode && m.team && p.team === m.team && p.id !== m.owner) continue;
+        // 刚贴墙扔到脚边的雷，投掷者本人暂时免疫，避免 0.35 秒后原地自爆。
+        if (p.id === m.owner && m.ownerClear === false) continue;
+        const dx = p.x - m.x;
+        const dy = p.y - m.y;
+        if (dx * dx + dy * dy < (TANK_RADIUS + MINE_TRIGGER_RADIUS) * (TANK_RADIUS + MINE_TRIGGER_RADIUS)) {
+          victim = p;
+          break;
+        }
+      }
+
+      if (!victim) {
+        survivors.push(m);
+        continue;
+      }
+
+      // 命中结算复用 applyHit：出生保护、护盾、掉血、阵亡、击杀计分全部一致。
+      // 按确认的方案"只伤踩中者"：爆炸是视觉表现，不会再溅射到旁边的人。
+      this.applyHit(victim, m.owner, m.team, m.x, m.y, MINE_DAMAGE, damageHits, spawnBlocks);
+      exploded.push({ x: m.x, y: m.y, ownerId: m.owner, playerId: victim.id });
+    }
+
+    this.mines = survivors;
+    if (exploded.length > 0) {
+      this.broadcast({ type: 'mine_explode', mines: exploded });
+    }
+    return solidPlayers.filter((p) => p.alive);
+  }
+
   tick() {
     if (this.state !== 'playing' && this.state !== 'round_pending') return;
     // 大乱斗 / 占点 / 收集：先推进阵亡玩家的复活倒计时，到点的人在这一帧重新上场；
@@ -1310,17 +1493,40 @@ class Room {
       }
 
       // 射击：冷却结束 + 弹药足够才打得出去。
-      // 普通单发、三连发、激光都只消耗 1 发弹药；三连发一次打出 3 颗子弹。
-      // 0 弹时整发打不出去（三连发/激光道具保持就绪，等装填够了再用）。
+      // 普通单发、三连发、激光、地雷都只消耗 1 发弹药；三连发一次打出 3 颗子弹。
+      // 0 弹时整发打不出去（下一发类道具保持就绪，等装填够了再用）。
       p.cooldown = Math.max(0, p.cooldown - DT);
       // 三连发道具：拾取后下一次射击打出扇形三发子弹，用一次就消耗掉；
       // 不是"充能次数"，触发一次后立即回落为普通单发。
       const useTriple = p.tripleReady;
       const useHoming = p.homingReady;
       const useLaser = p.laserReady;
+      const useMine = !!p.mineReady;
       const ammoCost = useTriple ? AMMO_COST_TRIPLE : AMMO_COST_NORMAL;
       if (input.shoot && p.cooldown <= 0 && p.ammo >= ammoCost) {
-        if (useLaser) {
+        if (useMine) {
+          // 地雷不是子弹：在炮口前方生成一颗飞行中的地雷，落地后布防。
+          // 飞行阶段和布防倒计时中所有人都看得见（能看清是谁扔的、扔向哪），
+          // 布防倒计时走完（完全部署）后才对其他玩家隐藏。
+          const spawn = this.resolveProjectileSpawn(p, p.angle, MINE_RADIUS, MINE_THROW_SPEED);
+          this.mines.push({
+            id: this.nextMineId++,
+            owner: p.id,
+            // 发射瞬间记录队伍：团队模式的地雷对队友不触发、也不造成伤害。
+            team: p.team || null,
+            x: spawn.x,
+            y: spawn.y,
+            vx: spawn.vx,
+            vy: spawn.vy,
+            traveled: 0,
+            state: 'flying',
+            armRemaining: 0,
+            age: 0,
+            // 贴墙投掷时地雷可能被推到投掷者脚下：在投掷者离开触发圈之前，
+            // 这颗雷不会炸投掷者本人（对其他人仍然正常）。离开一次后恢复正常。
+            ownerClear: false,
+          });
+        } else if (useLaser) {
           // 激光不是实体子弹：只记录发射参数，本帧稍后统一求路径并结算伤害。
           pendingLasers.push({
             ownerId: p.id,
@@ -1334,17 +1540,18 @@ class Room {
             ? [p.angle - TRIPLE_SPREAD_RAD, p.angle, p.angle + TRIPLE_SPREAD_RAD]
             : [p.angle];
           for (const shotAngle of angles) {
-            const bx = p.x + Math.cos(shotAngle) * (TANK_RADIUS + BULLET_RADIUS + 2);
-            const by = p.y + Math.sin(shotAngle) * (TANK_RADIUS + BULLET_RADIUS + 2);
+            // 和地雷共用同一套出生点扫掠：贴墙开火时子弹从墙面近侧反射，
+            // 不会因为炮口点越过薄墙而出现在墙的另一侧。
+            const spawn = this.resolveProjectileSpawn(p, shotAngle, BULLET_RADIUS, BULLET_SPEED);
             this.bullets.push({
               id: this.nextBulletId++,
               owner: p.id,
               // 发射瞬间记录队伍：关闭友伤、以及击杀者中途离场后的团队分归属都依赖它。
               team: p.team || null,
-              x: bx,
-              y: by,
-              vx: Math.cos(shotAngle) * BULLET_SPEED,
-              vy: Math.sin(shotAngle) * BULLET_SPEED,
+              x: spawn.x,
+              y: spawn.y,
+              vx: spawn.vx,
+              vy: spawn.vy,
               bounces: 0,
               age: 0,
               homing: useHoming,
@@ -1355,6 +1562,7 @@ class Room {
         if (useTriple) p.tripleReady = false;
         if (useHoming) p.homingReady = false;
         if (useLaser) p.laserReady = false;
+        if (useMine) p.mineReady = false;
         p.cooldown = SHOOT_COOLDOWN;
         // 开火即解除出生保护：这一发打出去的同时无敌消失，不给"贴脸无敌期白嫖"留空间
         p.spawnProtectRemaining = 0;
@@ -1400,6 +1608,10 @@ class Room {
       solidPlayers = solidPlayers.filter((p) => p.alive);
     }
 
+    // --- 地雷：飞行 / 布防 / 踩中触发 ---
+    // 放在道具拾取之前：本帧被地雷炸死的人不再捡道具，和激光的"先死后拾取"一致。
+    solidPlayers = this.updateMines(solidPlayers, damageHits, spawnBlocks);
+
     // --- 道具刷新 ---
     // 不管场上现在有几个道具、也不管是不是处于残局观察期，每隔 ITEM_SPAWN_INTERVAL 秒
     // 都固定刷新一个新道具，全局节奏统一，不做数量上限。
@@ -1425,7 +1637,7 @@ class Room {
     // --- 道具拾取 ---
     // 碰撞即拾取即生效，不做背包；同一帧可以同时拾到多个道具。
     // 护盾/加速/隐身存在不同的字段里，天然可以同时生效、互不覆盖；
-    // 三连发/追踪弹/激光都是"下一发"状态，三者互斥，后拾取的会覆盖先前的。
+    // 三连发/追踪弹/激光/地雷都是"下一发"状态，四者互斥，后拾取的会覆盖先前的。
     const pickups = [];
     if (this.items.length > 0) {
       const remainingItems = [];
@@ -1443,9 +1655,10 @@ class Room {
           const hpBefore = takenBy.hp;
           if (it.type === 'shield') takenBy.shield = true;
           else if (it.type === 'speed') takenBy.speedBoostRemaining = SPEED_BOOST_DURATION;
-          else if (it.type === 'triple') { takenBy.tripleReady = true; takenBy.homingReady = false; takenBy.laserReady = false; }
-          else if (it.type === 'homing') { takenBy.homingReady = true; takenBy.tripleReady = false; takenBy.laserReady = false; }
-          else if (it.type === 'laser') { takenBy.laserReady = true; takenBy.tripleReady = false; takenBy.homingReady = false; }
+          else if (it.type === 'triple') { takenBy.tripleReady = true; takenBy.homingReady = false; takenBy.laserReady = false; takenBy.mineReady = false; }
+          else if (it.type === 'homing') { takenBy.homingReady = true; takenBy.tripleReady = false; takenBy.laserReady = false; takenBy.mineReady = false; }
+          else if (it.type === 'laser') { takenBy.laserReady = true; takenBy.tripleReady = false; takenBy.homingReady = false; takenBy.mineReady = false; }
+          else if (it.type === 'mine') { takenBy.mineReady = true; takenBy.tripleReady = false; takenBy.homingReady = false; takenBy.laserReady = false; }
           else if (it.type === 'invisible') takenBy.invisibleRemaining = INVISIBLE_DURATION;
           else if (it.type === 'repair') takenBy.hp = Math.min(this.maxHp, takenBy.hp + REPAIR_HEAL);
           else if (it.type === 'ammo') {
@@ -1696,7 +1909,8 @@ class Room {
     }
 
     // --- 广播状态 ---
-    this.broadcast(this.stateMessage());
+    // 状态里带地雷，必须按玩家分别过滤：完全部署的地雷只发给本人。
+    this.broadcastState();
 
     // --- 占点模式胜负判断 ---
     // 先让客户端收到"占领者得分 + 旧据点 100%"的最后一帧 state，再广播 match_end。
@@ -1868,6 +2082,7 @@ class Room {
     p.tripleReady = false;
     p.homingReady = false;
     p.laserReady = false;
+    p.mineReady = false;
     p.invisibleRemaining = 0;
     p.ammo = AMMO_MAX;
     p.ammoReloadAcc = 0;
@@ -2923,6 +3138,7 @@ module.exports = {
   CELL,
   TANK_RADIUS,
   BULLET_RADIUS,
+  BULLET_SPEED,
   AMMO_MAX,
   AMMO_REGEN_INTERVAL,
   AMMO_REFILL,
@@ -2933,6 +3149,12 @@ module.exports = {
   REPAIR_HEAL,
   ITEM_TYPES,
   ITEM_RADIUS,
+  MINE_RADIUS,
+  MINE_THROW_DISTANCE,
+  MINE_THROW_SPEED,
+  MINE_ARM_TIME,
+  MINE_TRIGGER_RADIUS,
+  MINE_DAMAGE,
   LASER_LENGTH,
   LASER_MAX_BOUNCES,
   LASER_HALF_WIDTH,
