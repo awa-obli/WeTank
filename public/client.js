@@ -294,7 +294,7 @@
     if (mode === 'classic') return '胜场';
     return '击杀';
   }
-  const SELF_INVISIBLE_ALPHA = 0.35; // 自己隐身时，自己视角看到的半透明程度
+  const SELF_INVISIBLE_ALPHA = 0.35; // 自己隐身时车身/光环/拖尾的半透明程度（不含昵称、血条、弹药面板）
   // 团队对抗下队友子弹的不透明度：压低队友弹，敌方子弹保持满亮度，敌我一眼可分。
   const TEAMMATE_BULLET_ALPHA = 0.6;
   const TANK_RADIUS = 15; // 仅用于绘制光环/角标的偏移，需与服务端坦克半径保持一致
@@ -683,7 +683,7 @@
         // 弹药箱：服务端只把本次实际补充量私发给本人；满弹时补充量为 0，不飘字。
         if (msg.pickup > 0) {
           const self = tanks.find((t) => t.id === myId);
-          if (self) spawnFloatText(self.x, self.y - 30, `+${msg.pickup} 弹药`, ITEM_COLORS.ammo);
+          if (self) spawnFloatText(self.x, self.y - 30, `+${msg.pickup} 弹药`, ITEM_COLORS.ammo, self.id);
         }
         break;
 
@@ -754,7 +754,7 @@
         (msg.hits || []).forEach((h) => {
           hitFlash[h.playerId] = performance.now();
           spawnHitSpark(h.x, h.y);
-          spawnFloatText(h.x, h.y - 8, '-1', '#FF6B6B');
+          spawnFloatText(h.x, h.y - 8, '-1', '#FF6B6B', h.playerId);
         });
         break;
 
@@ -764,18 +764,18 @@
         (msg.pickups || []).forEach((p) => {
           if (p.type === 'diamond') {
             const tank = tanks.find((t) => t.id === p.playerId);
-            if (tank) spawnFloatText(tank.x, tank.y - 30, '+1 钻石', DIAMOND_COLOR);
+            if (tank) spawnFloatText(tank.x, tank.y - 30, '+1 钻石', DIAMOND_COLOR, p.playerId);
             return;
           }
           if (p.type !== 'repair' || !p.heal) return;
           const tank = tanks.find((t) => t.id === p.playerId);
-          if (tank) spawnFloatText(tank.x, tank.y - 30, '+1', '#06D6A0');
+          if (tank) spawnFloatText(tank.x, tank.y - 30, '+1', '#06D6A0', p.playerId);
         });
         break;
 
       case 'diamond_drop': {
         // 收集模式阵亡掉落：在死亡位置飘一个 "-N 钻石"，钻石实体由随后的 state 同步。
-        spawnFloatText(msg.x, msg.y - 24, `-${msg.count} 钻石`, '#FF6B6B');
+        spawnFloatText(msg.x, msg.y - 24, `-${msg.count} 钻石`, '#FF6B6B', msg.playerId);
         break;
       }
 
@@ -783,7 +783,7 @@
         // 占点完成：旧据点位置播放扩散环 + 飘字；紧接着的 state 会把据点换到新位置。
         const color = msg.color || '#F2FBF9';
         pointCaptureFx.push({ x: msg.x, y: msg.y, color, start: performance.now(), kind: 'capture' });
-        spawnFloatText(msg.x, msg.y - 24, '+1 占领', color);
+        spawnFloatText(msg.x, msg.y - 24, '+1 占领', color, msg.playerId);
         break;
       }
 
@@ -2118,8 +2118,6 @@
   // 单独抽出来，暗黑遮罩画完后会再调用一次，把自己的昵称/血量盖回黑幕之上。
   function drawTankLabel(t) {
     ctx.save();
-    // 自己隐身时，自己的名字和血条也跟着车身一起半透明
-    if (t.invisible && t.id === myId) ctx.globalAlpha *= SELF_INVISIBLE_ALPHA;
     const textColor = labelTextColor();
     ctx.fillStyle = textColor;
     // 名字可能压到墙上：用相反色描一圈细边，浅色地板和深色墙都能看清。
@@ -2145,7 +2143,7 @@
     ctx.restore();
   }
 
-  function drawTank(t, now, skipLabel = false) {
+  function drawTank(t, now) {
     const isSelf = t.id === myId;
     // 阵亡后不画任何残影：车体直接消失，只留死亡爆炸特效
     if (!t.alive) return;
@@ -2284,9 +2282,18 @@
       }
 
       ctx.restore();
+    }
 
-      // 暗黑模式下自己的标签延后到黑幕之后单独画（见 drawSelfStatus），避免被涂黑
-      if (!skipLabel) drawTankLabel(t);
+    // 昵称/血条不在这里画：统一由 drawOtherTankLabels() / drawSelfStatus() 在车体和特效之后绘制。
+  }
+
+  // 别人的标签：先于别人的飘字和黑幕绘制；暗黑模式下会被黑幕压暗。
+  function drawOtherTankLabels() {
+    for (const t of tanks) {
+      if (t.id === myId) continue; // 自己的标签由 drawSelfStatus 统一画
+      if (!t.alive || t.spawnAnim > 0) continue; // 阵亡 / 重生动画期间没有实体
+      if (t.invisible) continue; // 别人隐身时整辆坦克都看不到，标签也不画
+      drawTankLabel(t);
     }
   }
 
@@ -2319,7 +2326,6 @@
     const by = clampNum(self.y - AMMO_BADGE_H / 2, LABEL_PAD, worldH - AMMO_BADGE_H - LABEL_PAD);
 
     ctx.save();
-    if (self.invisible) ctx.globalAlpha *= SELF_INVISIBLE_ALPHA; // 自己隐身时角标跟着半透明
 
     // 空弹只保留静态红边提示，不做闪烁/脉冲动画
     ctx.fillStyle = gameInkRgba(0.80);
@@ -2353,10 +2359,10 @@
     ctx.restore();
   }
 
-  // 暗黑模式下把自己的昵称、分段血条、弹药面板补画在黑幕之上。
+  // 自己的昵称、分段血条、弹药面板：两种模式都在同一位置绘制。
   // 这三样是操作必需的信息，但都画在世界坐标里：昵称/血条可能被贴身的墙挡进阴影，
   // 弹药角标挂在车身侧面、本来就有一部分超出 60px 近身圈，背对时会被涂黑。
-  // 其他玩家的名字和血条仍然照常被视野遮挡，只有自己这一份永远可见。
+  // 暗黑模式下它画在黑幕之上，其他玩家仍然照常被视野遮挡，只有自己这一份永远可见。
   function drawSelfStatus() {
     if (spectating) return;
     const self = tanks.find((t) => t.id === myId);
@@ -2572,13 +2578,18 @@
 
   const FLOAT_TEXT_DURATION = 700; // ms
 
-  function spawnFloatText(x, y, text, color) {
-    floatTexts.push({ x, y, text, color, start: performance.now() });
+  // ownerId 用来区分“自己的飘字”和“别人的飘字”：暗黑模式下自己的飘字要
+  // 补画在黑幕之上，压住自己的标签和弹药面板；别人的飘字仍然留在黑幕之下。
+  function spawnFloatText(x, y, text, color, ownerId = null) {
+    floatTexts.push({ x, y, text, color, start: performance.now(), ownerId });
   }
 
-  function drawFloatTexts(now) {
+  function drawFloatTexts(now, scope = 'all') {
     floatTexts = floatTexts.filter((f) => now - f.start < FLOAT_TEXT_DURATION);
     floatTexts.forEach((f) => {
+      const isSelf = myId !== null && f.ownerId === myId;
+      if (scope === 'self' && !isSelf) return;
+      if (scope === 'others' && isSelf) return;
       const t = (now - f.start) / FLOAT_TEXT_DURATION; // 0..1
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - t);
@@ -3203,21 +3214,24 @@
     drawDiamonds();
     drawLaserPreview();
     drawTrails(now);
-    // 暗黑模式下自己的坦克标签和弹药角标延后到黑幕之后画，避免被视野遮罩涂黑
-    const dark = isDarkMode();
-    tanks.forEach((t) => drawTank(t, now, dark && t.id === myId));
+    // 第一遍只画车体、炮管和光环；昵称/血条留到后面的统一图层再画。
+    tanks.forEach((t) => drawTank(t, now));
     bullets.forEach(drawBullet);
     drawLasers(now);
-    if (!dark) drawAmmoBadge(); // 画在子弹/激光之上，贴边时也不会被飞过的弹体盖住
     drawExplosions(now);
     drawShieldBreaks(now);
     drawSpawnBlocks(now);
     drawPointCaptureFx(now);
     drawHitSparks(now);
-    drawFloatTexts(now);
-    drawDarkness(camera); // 必须最后画：视野之外的墙、坦克、子弹、特效统统一片黑
-    // 黑幕之后补画自己的昵称/血量/弹药，保证这三项操作必需的信息永远不被遮挡。
-    if (dark) drawSelfStatus();
+    // 统一的两段式图层：先画“别人的信息”，再画“自己的信息”；
+    // 暗黑模式只是在两者之间多盖一层黑幕，绘制顺序与非暗黑完全一致。
+    drawOtherTankLabels();
+    drawFloatTexts(now, 'others');
+    // 非暗黑模式下 drawDarkness 内部直接返回；暗黑模式下它压在别人的标签/飘字之上。
+    drawDarkness(camera);
+    // 自己的标签 + 弹药面板：两种模式同一位置，暗黑模式下位于黑幕之上。
+    drawSelfStatus();
+    drawFloatTexts(now, 'self');
 
     drawMinimap(); // 独立覆盖层：自带坐标变换，不受上面的相机变换和黑幕影响
 
