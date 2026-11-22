@@ -823,6 +823,7 @@
           ? '比赛结束，即将返回房间…'
           : '下一回合即将开始…';
         overlayRound.classList.remove('hidden');
+        hideTouchControlsForSettlement(); // 结算遮罩期间收起摇杆和虚拟按钮，避免误触
         break;
 
       case 'match_end':
@@ -880,6 +881,7 @@
           overlaySub.textContent = '即将返回房间…';
         }
         overlayRound.classList.remove('hidden');
+        hideTouchControlsForSettlement(); // 整场结算同样收起触屏控件
         setTimeout(() => {
           matchEndOverlayActive = false;
           overlayRound.classList.add('hidden');
@@ -3220,12 +3222,13 @@
     updateViewToggleUi();
   }
 
-  // 视野按钮显示当前实际生效的视角（跟随 / 全图），全图态高亮。
+  // 视野按钮显示当前实际生效的视角（跟随 / 全图）。
+  // 跟随是默认视角，按钮高亮成黄色；切到全图后改用深色，和移动切换的「静止」态一致。
   // 镜头模式只在 draw() 里变化，所以这里由 draw() 在切模式时调用。
   function updateViewToggleUi() {
     const full = cameraMode === 'full';
     btnViewToggle.textContent = full ? '全图' : '跟随';
-    btnViewToggle.classList.toggle('active', full);
+    btnViewToggle.classList.toggle('full', full);
     btnViewToggle.setAttribute('aria-pressed', full ? 'true' : 'false');
   }
 
@@ -3419,6 +3422,27 @@
   // 从"阵亡 / 凝聚动画"恢复为可操作时补一次移动切换的复位，
   // 保证复活后按钮总是回到默认的「移动」态，而不是沿用死前的选择。
   let selfWasControllable = true;
+
+  // 回合结算 / 整场结算遮罩出现时立即收起触屏控件，并松开所有虚拟按键：
+  // 此时战况已经定格，继续露着摇杆和按钮只会误触；手指若还按着控件，
+  // 控件隐藏后可能收不到 pointerup，也要主动释放指针捕获。
+  // 遮罩消失后的下一帧 state 会再走 syncSelfState，按新的存活状态决定是否显示。
+  function hideTouchControlsForSettlement() {
+    if (!isTouchDevice) return;
+    touchControls.classList.add('hidden');
+    joystickVector = null;
+    lastUseBackward = false;
+    if (resetJoystickDrag) resetJoystickDrag();
+    if (resetFireButton) resetFireButton();
+    if (resetDpadPointers) resetDpadPointers();
+    keyState.forward = false;
+    keyState.backward = false;
+    keyState.left = false;
+    keyState.right = false;
+    keyState.shoot = false;
+    updateInput();
+  }
+
   function syncSelfState() {
     if (spectating) {
       // 观战者没有自己的坦克：收起控件、清空可能残留的按键。
@@ -3439,10 +3463,12 @@
     const alive = !!self && self.alive;
     // 实体真正出现（存活且重生动画播完）之前都算“还没上场”，控件保持隐藏
     const canAct = alive && !(self.spawnAnim > 0);
+    // 结算遮罩期间即使自己还活着也收起控件；遮罩消失后由下一帧自动恢复。
+    const settling = !overlayRound.classList.contains('hidden');
     // 重新上场（大乱斗复活 / 回合开局凝聚动画结束）时把移动切换复位为默认移动态
     if (canAct && !selfWasControllable) resetMoveToggleForRespawn();
     selfWasControllable = canAct;
-    if (isTouchDevice) touchControls.classList.toggle('hidden', !canAct);
+    if (isTouchDevice) touchControls.classList.toggle('hidden', !canAct || settling);
     if (!alive) {
       joystickVector = null;
       lastUseBackward = false;

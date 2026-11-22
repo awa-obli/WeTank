@@ -1043,8 +1043,9 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   transform: translate(3px, 3px);
 }
 
-/* 视野切换：全图 / 跟随，放在右侧控件最上方（移动切换之上）。
-   跟随态用和移动切换一致的半透明深色，全图态高亮成黄色，和移动态的绿色区分。 */
+/* 视野切换：跟随 / 全图，放在右侧控件最上方（移动切换之上）。
+   跟随是每回合的默认视角，所以跟随态高亮成黄色；切到全图后改用和移动切换一致的
+   半透明深色，让「当前不是默认视角」这件事一眼可辨。 */
 .btn-view-toggle {
   position: absolute;
   right: var(--control-edge);
@@ -1052,10 +1053,10 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   width: var(--move-size);
   height: 34px;
   border-radius: 999px;
-  background: rgba(var(--game-panel-rgb), 0.55);
-  color: var(--muted);
+  background: rgba(255, 214, 10, 0.62);
+  color: var(--ink);
   border: 3px solid var(--ink);
-  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.4);
+  box-shadow: 1px 1px 0 rgba(var(--game-ink-rgb), 0.4);
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 700;
   font-size: 13px;
@@ -1063,13 +1064,14 @@ body.is-touch.control-dpad .btn-move-toggle { display: none; }
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
   cursor: pointer;
+  transform: translate(3px, 3px);
   transition: transform .08s ease, background-color .12s ease, color .12s ease;
 }
-.btn-view-toggle.active {
-  background: rgba(255, 214, 10, 0.62);
-  color: var(--ink);
-  box-shadow: 1px 1px 0 rgba(var(--game-ink-rgb), 0.4);
-  transform: translate(3px, 3px);
+.btn-view-toggle.full {
+  background: rgba(var(--game-panel-rgb), 0.55);
+  color: var(--muted);
+  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.4);
+  transform: none;
 }
 /* 十字键模式没有「移动/静止」按钮，视野切换直接压到开火按钮上方 */
 body.is-touch.control-dpad .btn-view-toggle {
