@@ -517,11 +517,11 @@ test('团队模式：复活也在本队出生区内', () => {
 
 test('团队模式：出生区放不下该队人数时拒绝开局', () => {
   clearCustomMaps();
-  // 15×15 的角落区域只有 1 个可用采样点（x/y=20），塞不下 2 个红队玩家。
+  // 20×20 的角落区域只有 1 个可用采样点（x/y=30），塞不下 2 个红队玩家。
   const map = registerCustomMap(teamSpawnRecord({
     name: '挤不下的出生区',
     teamSpawns: {
-      red: [{ x: 10, y: 10, w: 15, h: 15 }],
+      red: [{ x: 10, y: 10, w: 20, h: 20 }],
       blue: [{ ...BLUE_ZONE }],
     },
   }), 'tiny.json');

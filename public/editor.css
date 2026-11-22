@@ -337,6 +337,9 @@ kbd {
   border-top: 1px dashed rgba(143, 189, 182, 0.25);
 }
 .ed-zone-label {
+  /* 和 .ed-field 里的第一行文字一样按块级盒排版：否则行内文字会以
+     .ed-zone-options 继承来的 16px 行盒为基准，看起来比「墙段粗细」低几像素。 */
+  display: block;
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;

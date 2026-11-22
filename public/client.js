@@ -1988,7 +1988,7 @@
 
   // 墙体统一按服务端下发的 rects 画：每面墙都是"中心 + 半宽高 + 角度"，
   // 旋转矩形在 ctx 里先 translate 再 rotate 即可。外边界矩形带 border 标记，
-  // 这里跳过它们，继续用原来的 strokeRect 画边框，默认地图视觉完全不变。
+  // 这里跳过它们，继续用 strokeRect 画边框，厚度和边界碰撞墙同为 10px。
   function drawMaze() {
     if (!maze) return;
     const rects = Array.isArray(maze.rects) ? maze.rects : [];
@@ -2007,10 +2007,10 @@
       ctx.fillRect(-rect.hw, -rect.hh, rect.hw * 2, rect.hh * 2);
       ctx.restore();
     }
-    // 外边框仍用原来的 strokeRect 画，和默认地图保持完全一致的视觉。
+    // 外边框仍用原来的 strokeRect 画；厚度与服务端 WALL_THICK 一致（10px）。
     ctx.strokeStyle = wallColor;
-    ctx.lineWidth = 8;
-    ctx.strokeRect(4, 4, worldW - 8, worldH - 8);
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, worldW - 10, worldH - 10);
   }
 
   // ---------- 占点模式的据点 ----------
@@ -2883,7 +2883,7 @@
   }
 
   // 地图底与墙体：服务端下发的 rects 和碰撞、视野射线用的是同一套矩形；
-  // 外围边框矩形的中心在世界边界上、半宽超出地图，所以先裁到地图矩形再画。
+  // 外围边框矩形在边缘内侧、半宽仍超出地图（覆盖角落），所以先裁到地图矩形再画。
   // 墙体可能带任意旋转角度，这里按 layout 等比缩放后做 translate/rotate。
   function drawMinimapWalls(c, layout, wallColor) {
     if (!maze || !Array.isArray(maze.rects)) return;

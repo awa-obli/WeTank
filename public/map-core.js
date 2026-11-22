@@ -137,13 +137,17 @@
     }));
   }
 
-  /** 与 maps.js buildRects 完全一致的外围边界矩形（游戏世界自带，不写进地图 JSON）。 */
+  /**
+   * 与 maps.js buildRects 完全一致的外围边界矩形（游戏世界自带，不写进地图 JSON）。
+   * 边界墙整体位于地图内侧，中心离边缘半个墙厚，这样画面上的 10px 边框和碰撞面重合。
+   */
   function borderRects(worldW, worldH, wallThick = DEFAULT_WALL_THICK) {
+    const half = wallThick / 2;
     return [
-      { cx: worldW / 2, cy: 0, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true },
-      { cx: worldW / 2, cy: worldH, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true },
-      { cx: 0, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true },
-      { cx: worldW, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true },
+      { cx: worldW / 2, cy: half, hw: worldW / 2 + wallThick, hh: half, border: true },
+      { cx: worldW / 2, cy: worldH - half, hw: worldW / 2 + wallThick, hh: half, border: true },
+      { cx: half, cy: worldH / 2, hw: half, hh: worldH / 2 + wallThick, border: true },
+      { cx: worldW - half, cy: worldH / 2, hw: half, hh: worldH / 2 + wallThick, border: true },
     ];
   }
 

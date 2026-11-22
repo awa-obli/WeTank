@@ -321,9 +321,12 @@ test('recordToMaze：补外边界、尺寸正确、不生成 wallsV/wallsH', () 
   assert.equal(maze.rects.length, 5, '1 面墙 + 4 条外边界');
   assert.equal(maze.wallsV, null);
   assert.equal(maze.wallsH, null);
-  // 外边界矩形的中心在边界上
-  assert.ok(maze.rects.some((r) => r.cx === 0 && r.cy === 320));
-  assert.ok(maze.rects.some((r) => r.cx === 960 && r.cy === 320));
+  // 外边界墙整体在地图内侧：中心离边缘半个墙厚
+  const half = mapCore.DEFAULT_WALL_THICK / 2;
+  assert.ok(maze.rects.some((r) => r.cx === half && r.cy === 320));
+  assert.ok(maze.rects.some((r) => r.cx === 960 - half && r.cy === 320));
+  assert.ok(maze.rects.some((r) => r.cy === half && r.cx === 480));
+  assert.ok(maze.rects.some((r) => r.cy === 640 - half && r.cx === 480));
 });
 
 test('addBorderRects 不修改传入数组', () => {

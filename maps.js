@@ -302,10 +302,11 @@ function buildRects(wallsV, wallsH, cols, rows, cell, wallThick) {
 
   // 外边界。border 标记只用于客户端区分"这 4 条是地图边框"，
   // 这样主画面可以继续用原来的 strokeRect 画边框，不会和墙体矩形重叠加粗。
-  rects.push({ cx: worldW / 2, cy: 0, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true });
-  rects.push({ cx: worldW / 2, cy: worldH, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true });
-  rects.push({ cx: 0, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true });
-  rects.push({ cx: worldW, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true });
+  // 边界墙整体位于地图内侧：中心离边缘半个墙厚，和 client/editor 画的 10px 边框对齐。
+  rects.push({ cx: worldW / 2, cy: wallThick / 2, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true });
+  rects.push({ cx: worldW / 2, cy: worldH - wallThick / 2, hw: worldW / 2 + wallThick, hh: wallThick / 2, border: true });
+  rects.push({ cx: wallThick / 2, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true });
+  rects.push({ cx: worldW - wallThick / 2, cy: worldH / 2, hw: wallThick / 2, hh: worldH / 2 + wallThick, border: true });
 
   return rects;
 }

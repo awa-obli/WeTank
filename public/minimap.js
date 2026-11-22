@@ -84,7 +84,7 @@
 
   /**
    * 服务端墙体矩形 {cx, cy, hw, hh} → 小地图矩形 {x, y, w, h}。
-   * 外围边框矩形的中心在 (0, 0) 等世界边界上、半宽超出地图，
+   * 外围边框矩形为覆盖角落会向两端外扩，半宽可能超出地图，
    * 调用方需要先裁剪到地图矩形再填充（见 client.js 的 drawMinimap）。
    */
   function rectToMini(layout, rect) {

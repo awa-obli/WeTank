@@ -333,10 +333,11 @@ function buildApproxMaze(rand) {
   }
   const W = COLS * CELL;
   const H = ROWS * CELL;
-  rects.push({ cx: W / 2, cy: 0, hw: W / 2 + THICK, hh: THICK / 2 });
-  rects.push({ cx: W / 2, cy: H, hw: W / 2 + THICK, hh: THICK / 2 });
-  rects.push({ cx: 0, cy: H / 2, hw: THICK / 2, hh: H / 2 + THICK });
-  rects.push({ cx: W, cy: H / 2, hw: THICK / 2, hh: H / 2 + THICK });
+  // 边界墙整体在地图内侧，中心离边缘半个墙厚（与服务端 maps.js 一致）。
+  rects.push({ cx: W / 2, cy: THICK / 2, hw: W / 2 + THICK, hh: THICK / 2 });
+  rects.push({ cx: W / 2, cy: H - THICK / 2, hw: W / 2 + THICK, hh: THICK / 2 });
+  rects.push({ cx: THICK / 2, cy: H / 2, hw: THICK / 2, hh: H / 2 + THICK });
+  rects.push({ cx: W - THICK / 2, cy: H / 2, hw: THICK / 2, hh: H / 2 + THICK });
   return { rects, COLS, ROWS, CELL, W, H };
 }
 

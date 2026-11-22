@@ -88,8 +88,8 @@ test('墙体矩形 → 小地图矩形', () => {
   close(box.w, 10 * layout.scale, 'w ');
   close(box.h, 10 * layout.scale, 'h ');
 
-  // 外围边框矩形：中心在世界边界外，映射结果允许超出地图矩形，由调用方裁剪
-  const border = rectToMini(layout, { cx: 360, cy: 0, hw: 370, hh: 5 });
+  // 外围边框矩形：为覆盖角落会向两端外扩，映射结果允许超出地图矩形，由调用方裁剪
+  const border = rectToMini(layout, { cx: 360, cy: 5, hw: 370, hh: 5 });
   assert.ok(border.x < layout.x && border.x + border.w > layout.x + layout.w);
 });
 

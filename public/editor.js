@@ -853,9 +853,11 @@
   }
 
   function drawBorder(size) {
+    // 和服务端 WALL_THICK 一致：地图四周的边界墙也是 10px 厚。
+    const thick = M.DEFAULT_WALL_THICK;
     ctx.strokeStyle = state.colors.wall;
-    ctx.lineWidth = 8;
-    ctx.strokeRect(4, 4, size.width - 8, size.height - 8);
+    ctx.lineWidth = thick;
+    ctx.strokeRect(thick / 2, thick / 2, size.width - thick, size.height - thick);
     if (!gameView) {
       ctx.strokeStyle = floorInk(0.28);
       ctx.lineWidth = 1 / view.scale;
@@ -2454,16 +2456,20 @@
       render();
     });
 
-    // 清空
+    // 清空：墙体和出生区一起清掉，撤销一次就能整体恢复。
     els.clear.addEventListener('click', () => {
-      if (state.walls.length === 0) {
+      const wallCount = state.walls.length;
+      const zoneCount = zoneList('red').length + zoneList('blue').length;
+      if (wallCount === 0 && zoneCount === 0) {
         showToast('地图已经是空的');
         return;
       }
-      const ok = window.confirm(`确定清空全部 ${state.walls.length} 面墙？可以用 Ctrl+Z 撤销。`);
+      const ok = window.confirm('确定清空地图？可以用 Ctrl+Z 撤销。');
       if (!ok) return;
       state.walls = [];
+      state.teamSpawns = { red: [], blue: [] };
       selected = -1;
+      selectedZone = null;
       commit();
       showToast('已清空，可用 Ctrl+Z 撤销');
     });
