@@ -56,9 +56,9 @@ test('矩形展开成 4 条遮挡线段', () => {
   assert.deepEqual(buildSegments(null), []);
 });
 
-test('默认视野参数：90° / 320px / 60px', () => {
+test('默认视野参数：90° / 250px / 60px', () => {
   close(DEFAULT_FOV, (90 * Math.PI) / 180);
-  assert.equal(DEFAULT_RANGE, 320);
+  assert.equal(DEFAULT_RANGE, 250);
   assert.equal(DEFAULT_NEAR_RADIUS, 60);
 });
 

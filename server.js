@@ -192,7 +192,11 @@ const SPAWN_MATERIALIZE_TIME = 0.75;
 // ammo 是弹药箱：拾取后直接补满弹药，mine 是地雷：
 // 拾取后下一发变成向前抛出的一颗地雷；其余 5 种是原有的增益道具。
 const ITEM_TYPES = ['shield', 'speed', 'triple', 'homing', 'invisible', 'repair', 'laser', 'ammo', 'mine'];
-const ITEM_SPAWN_INTERVAL = 15; // 秒，场上无论有多少道具，每隔这么久固定刷新一个新的
+const ITEM_SPAWN_INTERVAL = 15; // 秒，每隔这么久尝试刷新一个新的
+// 场上同时存在的普通道具上限：到上限后不再生成，拾取腾出位置后按同样的间隔补刷。
+// 用来限制持续模式下道具无限堆积（一场 10 分钟最多 40 个）；正常 4 人以上对局的
+// 稳态通常只有 2–4 个，不会触发这个上限，节奏与原来一致。
+const ITEM_MAX_ON_FIELD = 10;
 const ITEM_RADIUS = 14; // 拾取判定半径（视觉半径同用这个）
 const SPEED_BOOST_DURATION = 6; // 秒
 const SPEED_BOOST_MULT = 1.5; // 移动 & 转向速度倍率
@@ -1613,24 +1617,27 @@ class Room {
     solidPlayers = this.updateMines(solidPlayers, damageHits, spawnBlocks);
 
     // --- 道具刷新 ---
-    // 不管场上现在有几个道具、也不管是不是处于残局观察期，每隔 ITEM_SPAWN_INTERVAL 秒
-    // 都固定刷新一个新道具，全局节奏统一，不做数量上限。
+    // 每隔 ITEM_SPAWN_INTERVAL 秒尝试刷新一个新道具；场上普通道具达到
+    // ITEM_MAX_ON_FIELD 后只走计时、不生成，和钻石上限的做法一致（见 updateDiamondSpawns）。
+    // 残局观察期不停刷新，保持全局节奏统一。
     this.itemSpawnAcc += DT;
     if (this.itemSpawnAcc >= ITEM_SPAWN_INTERVAL) {
       this.itemSpawnAcc -= ITEM_SPAWN_INTERVAL;
-      const spot = this.pickItemSpot(ITEM_RADIUS);
-      if (spot) {
-        // 1 点血模式下一发就淘汰，血量不是 0 就是满的，维修包永远回不了血，
-        // 直接从刷新池里去掉，避免地图上出现没有意义的道具。
-        const pool = this.maxHp > 1 ? ITEM_TYPES : ITEM_TYPES.filter((t) => t !== 'repair');
-        this.items.push({
-          id: this.nextItemId++,
-          type: pool[Math.floor(Math.random() * pool.length)],
-          x: spot.x,
-          y: spot.y,
-          cellR: spot.r,
-          cellC: spot.c,
-        });
+      if (this.items.length < ITEM_MAX_ON_FIELD) {
+        const spot = this.pickItemSpot(ITEM_RADIUS);
+        if (spot) {
+          // 1 点血模式下一发就淘汰，血量不是 0 就是满的，维修包永远回不了血，
+          // 直接从刷新池里去掉，避免地图上出现没有意义的道具。
+          const pool = this.maxHp > 1 ? ITEM_TYPES : ITEM_TYPES.filter((t) => t !== 'repair');
+          this.items.push({
+            id: this.nextItemId++,
+            type: pool[Math.floor(Math.random() * pool.length)],
+            x: spot.x,
+            y: spot.y,
+            cellR: spot.r,
+            cellC: spot.c,
+          });
+        }
       }
     }
 
@@ -3148,6 +3155,7 @@ module.exports = {
   BULLET_DAMAGE,
   REPAIR_HEAL,
   ITEM_TYPES,
+  ITEM_MAX_ON_FIELD,
   ITEM_RADIUS,
   MINE_RADIUS,
   MINE_THROW_DISTANCE,
