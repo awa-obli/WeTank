@@ -797,6 +797,7 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   .match-intro.show,
   .match-intro.leaving { transform: translate(-50%, 0); }
 }
+/* 观战横幅：保持不透明主题深色；底部控制条单独使用半透明背景。 */
 .spectator-banner {
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
   max-width: calc(100% - 24px);
@@ -819,6 +820,121 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
   font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 800;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   pointer-events: none;
+}
+
+/* 观战控制条：悬浮在画布底部居中，仅观战者可见。
+   宽度随内容收缩（全图只有模式切换；跟随追加玩家切换），半透明主题深色，
+   尽量少遮挡地图；不参与布局，所以切模式时画布不会跳动。 */
+.spectator-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 16px);
+  padding: 4px 6px;
+  background: rgba(var(--game-ink-rgb), 0.84);
+  border: 2px solid rgba(var(--game-text-rgb), 0.24);
+  border-radius: 999px;
+  box-shadow: 3px 3px 0 rgba(var(--game-ink-rgb), 0.35);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  pointer-events: auto;
+}
+.spectate-modes {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: rgba(var(--game-panel-rgb), 0.72);
+  border-radius: 999px;
+}
+.spectate-mode {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .02em;
+  cursor: pointer;
+}
+.spectate-mode:hover { color: var(--text); }
+.spectate-mode.active { background: var(--yellow); color: var(--ink); }
+.spectate-mode:focus-visible,
+.spectate-step:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+/* 跟随对象切换：只有跟随模式才显示，中间是当前玩家，左右是上一个 / 下一个。 */
+.spectate-target-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 2px solid rgba(var(--game-text-rgb), 0.16);
+}
+.spectate-step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(var(--game-panel-rgb), 0.72);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+.spectate-step:hover:not(:disabled) { background: var(--yellow); color: var(--ink); }
+.spectate-step:disabled { opacity: .4; cursor: default; }
+.spectate-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 2px;
+}
+.spectate-target-dot {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 2px solid var(--ink);
+  background: var(--muted);
+}
+.spectate-target-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 阵亡 / 隐身等状态：小胶囊，阵亡用红色文字，和顶部 HUD 的阵亡提示保持一致。 */
+.spectate-target-state {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(var(--game-panel-rgb), 0.9);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.spectate-target-state.dead { color: var(--red); }
+@media (max-width: 560px) {
+  .spectator-bar { gap: 6px; padding: 3px 5px; font-size: 12px; }
+  .spectate-mode { padding: 4px 9px; font-size: 11px; }
+  .spectate-step { width: 24px; height: 24px; font-size: 14px; }
+  .spectate-target-name { max-width: 84px; }
 }
 
 .overlay {

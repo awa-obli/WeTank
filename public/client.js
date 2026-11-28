@@ -91,6 +91,16 @@
   const minimapCtx = minimapCanvas.getContext('2d');
   const spectatorBanner = document.getElementById('spectator-banner');
   const respawnBanner = document.getElementById('respawn-banner');
+  // 观战控制条：模式切换 + 跟随对象切换（上一个 / 当前玩家 / 下一个）
+  const spectatorBar = document.getElementById('spectator-bar');
+  const btnSpectateFull = document.getElementById('btn-spectate-full');
+  const btnSpectateFollow = document.getElementById('btn-spectate-follow');
+  const spectateTargetNav = document.getElementById('spectate-target-nav');
+  const btnSpectatePrev = document.getElementById('btn-spectate-prev');
+  const btnSpectateNext = document.getElementById('btn-spectate-next');
+  const spectateTargetDot = document.getElementById('spectate-target-dot');
+  const spectateTargetName = document.getElementById('spectate-target-name');
+  const spectateTargetStateEl = document.getElementById('spectate-target-state');
   const overlayRound = document.getElementById('overlay-round');
   const overlayTitle = document.getElementById('overlay-title');
   const overlaySub = document.getElementById('overlay-sub');
@@ -111,6 +121,13 @@
   let players = [];
   let spectators = [];
   let spectating = false; // true 时自己是观战者：没有坦克、不能操作，整场比赛结束后转正
+  // 观战视角（仅观战者使用）：full=整图；follow=跟随某名玩家。
+  // 默认看全图；切到跟随时默认跟随玩家列表里的第一个人（不区分是否存活）。
+  let spectateMode = 'full';
+  let spectateTargetId = null;
+  let spectateTargetIndex = 0;        // 目标在 players 里的位置：目标离房后按这个位置顺延
+  let spectateTargetDirty = false;    // 下一帧从当前视口平移到新目标，而不是硬切
+  let spectateTargetAlivePrev = null; // 目标上一帧是否存活，用于复活时补一次平移
   let roomList = [];
   let toastTimer = null;
   let joinPendingCode = null;
@@ -540,6 +557,10 @@
         players = msg.players || [];
         spectators = msg.spectators || [];
         spectating = !!msg.spectating;
+        // 每次进入观战席都从默认视角开始：先看全图，跟随目标取玩家列表第一个
+        // （不区分是否存活）；以正式玩家身份加入时清掉上一场可能残留下来的观战选择。
+        resetSpectateState();
+        if (spectating && players.length > 0) spectateTargetId = players[0].id;
         // 每次进新房都从零开始，避免上一场大厅残留的团队分/队伍高亮。
         resetTeamStats();
         myTeam = null;
@@ -711,6 +732,7 @@
         updateSpeedTrails(msg.tanks);
         tanks = msg.tanks;
         trackSelfAlive(); // 记录自己刚阵亡/刚复活的时刻，供镜头切换用
+        trackSpectateTarget(); // 目标阵亡/复活只影响观战控制条；复活时补一次平移
         msg.tanks.forEach((t) => { lastHp[t.id] = t.hp; });
         bullets = msg.bullets;
         items = msg.items || [];
@@ -839,6 +861,9 @@
         }
         syncMyTeam();
         updateSpectatorUi();
+        // 服务端在整场结束时会把观战者转正；控制条已经隐藏，顺手清掉跟随选择，
+        // 下一场再进入观战席时重新从"跟随第一个玩家"开始。
+        if (!spectating) resetSpectateState();
         // 关键：这里不能重建 HUD。服务端在 match_end 里已经把观战者转正，
         // 如果按新名单重绘，观战者会立刻从"观战"行跳进红蓝队伍区块；
         // 保留最后一帧 HUD（参赛名单 + 观战行），等遮罩结束回大厅后下一局再重建。
@@ -1116,6 +1141,7 @@
     players = [];
     spectators = [];
     spectating = false;
+    resetSpectateState();
     teamMode = false;
     darkMode = false;
     mapSource = 'generated';
@@ -1780,9 +1806,150 @@
     respawnBanner.classList.remove('hidden');
   }
 
+  // ---------- 观战控制条 ----------
+  // 观战者没有自己的坦克：可以看整图，也可以跟随某名玩家。
+  // 控制条悬浮在画布底部：左边是「全图 / 跟随」，只有跟随模式才在右边显示
+  // 「上一个 · 当前玩家 · 下一个」，不把全部玩家标签排成一行。
+  function updateText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  // 进入 / 离开观战席时复位：默认看全图；跟随目标先取名单第一个（不区分是否存活）。
+  function resetSpectateState() {
+    spectateMode = 'full';
+    spectateTargetId = null;
+    spectateTargetIndex = 0;
+    spectateTargetDirty = false;
+    spectateTargetAlivePrev = null;
+  }
+
+  function spectateTargetPlayer() {
+    return players.find((p) => p.id === spectateTargetId) || null;
+  }
+
+  function spectateTargetTank() {
+    return tanks.find((t) => t.id === spectateTargetId) || null;
+  }
+
+  // 跟随目标失效（离房）时按它在名单里的原位置顺延；没有目标时取第一个玩家。
+  // 这里不看存活状态：阵亡玩家同样可以被跟随，镜头就停在其阵亡位置。
+  function ensureSpectateTarget() {
+    if (!spectating || spectateMode !== 'follow') return false;
+    const index = players.findIndex((p) => p.id === spectateTargetId);
+    if (index >= 0) {
+      spectateTargetIndex = index;
+      return false;
+    }
+    if (players.length === 0) {
+      spectateTargetId = null;
+      return false;
+    }
+    const fallback = players[Math.min(Math.max(spectateTargetIndex, 0), players.length - 1)];
+    spectateTargetId = fallback.id;
+    spectateTargetIndex = players.indexOf(fallback);
+    spectateTargetAlivePrev = null;
+    spectateTargetDirty = true;
+    return true;
+  }
+
+  function setSpectateMode(next) {
+    const targetMode = next === 'follow' ? 'follow' : 'full';
+    if (spectateMode === targetMode) return;
+    spectateMode = targetMode;
+    if (spectateMode === 'follow') {
+      ensureSpectateTarget();
+      // 房间里已经没有任何正式玩家时没有可跟随的人，退回全图，避免镜头无处可去。
+      if (!spectateTargetPlayer()) spectateMode = 'full';
+    } else {
+      spectateTargetDirty = false;
+    }
+    syncSpectateBar();
+    if (!views.game.classList.contains('hidden')) draw(); // 立即重绘，镜头过渡从这一刻开始
+  }
+
+  // 「上一个 / 下一个」：按玩家列表顺序循环，不跳过阵亡玩家。
+  function stepSpectateTarget(delta) {
+    if (players.length === 0) return;
+    let index = players.findIndex((p) => p.id === spectateTargetId);
+    if (index < 0) index = 0;
+    index = (index + delta + players.length) % players.length;
+    spectateTargetId = players[index].id;
+    spectateTargetIndex = index;
+    spectateTargetAlivePrev = null;
+    spectateTargetDirty = true; // 从当前视口平移到新目标
+    spectateMode = 'follow';
+    syncSpectateBar();
+    if (!views.game.classList.contains('hidden')) draw();
+  }
+
+  // 跟随目标复活时补一次平移：镜头从阵亡位置推到新的出生点。
+  // 目标阵亡时只更新控制条文字，镜头停在原地，不做自动换人。
+  function trackSpectateTarget() {
+    if (!spectating || spectateMode !== 'follow') {
+      spectateTargetAlivePrev = null;
+      return;
+    }
+    const tank = spectateTargetTank();
+    if (!tank) {
+      spectateTargetAlivePrev = null;
+      return;
+    }
+    const alive = !!tank.alive;
+    if (spectateTargetAlivePrev === false && alive) spectateTargetDirty = true;
+    spectateTargetAlivePrev = alive;
+  }
+
+  // 控制条显隐与内容。30Hz 的 state 每帧都会调用，所以只在文字真的变化时写 DOM。
+  function syncSpectateBar() {
+    const visible = spectating && !views.game.classList.contains('hidden');
+    spectatorBar.classList.toggle('hidden', !visible);
+    if (!visible) return;
+
+    const follow = spectateMode === 'follow';
+    btnSpectateFull.classList.toggle('active', !follow);
+    btnSpectateFull.setAttribute('aria-pressed', follow ? 'false' : 'true');
+    btnSpectateFollow.classList.toggle('active', follow);
+    btnSpectateFollow.setAttribute('aria-pressed', follow ? 'true' : 'false');
+    // 全图模式不显示右侧的玩家切换选项。
+    spectateTargetNav.classList.toggle('hidden', !follow);
+    if (!follow) return;
+
+    const player = spectateTargetPlayer();
+    if (!player) {
+      spectateTargetDot.style.background = 'var(--muted)';
+      updateText(spectateTargetName, '暂无玩家');
+      spectateTargetStateEl.classList.add('hidden');
+      btnSpectatePrev.disabled = true;
+      btnSpectateNext.disabled = true;
+      return;
+    }
+
+    spectateTargetDot.style.background = isTeamMode() ? teamColor(player.team) : player.color;
+    updateText(spectateTargetName, player.name);
+
+    const tank = spectateTargetTank();
+    let stateText = '';
+    if (tank && !tank.alive) {
+      // 阵亡后镜头停在原地；有复活机制时把倒计时一并显示，方便判断还要等多久。
+      stateText = hasRespawn() && tank.respawn > 0 ? `阵亡 ${Math.ceil(tank.respawn)}s` : '阵亡';
+    } else if (tank && tank.invisible) {
+      stateText = '隐身';
+    }
+    updateText(spectateTargetStateEl, stateText);
+    spectateTargetStateEl.classList.toggle('hidden', !stateText);
+    spectateTargetStateEl.classList.toggle('dead', !!(tank && !tank.alive));
+
+    const canStep = players.length > 1;
+    btnSpectatePrev.disabled = !canStep;
+    btnSpectateNext.disabled = !canStep;
+  }
+
   function updateSpectatorUi() {
     spectatorBanner.classList.toggle('hidden', !spectating);
     if (spectating && isTouchDevice) touchControls.classList.add('hidden');
+    // 观战者没有坦克：按当前视角模式补齐跟随目标（默认名单第一个玩家），再刷新控制条。
+    if (spectating) ensureSpectateTarget();
+    syncSpectateBar();
   }
 
   function makeHudPlayerItem(p) {
@@ -3172,7 +3339,9 @@
   // 游戏窗口的形状都不会变；画面中心逐渐追着自己的坦克走（平滑跟随，见下），
   // 贴到地图边缘时视口夹紧。
   // 阵亡后先保持跟随视角 2 秒（镜头停在阵亡位置），再用过渡动画拉远到整张地图；
-  // 复活时再用过渡动画推回坦克。观战者没有坦克，始终看全图。
+  // 复活时再用过渡动画推回坦克。
+  // 观战者没有自己的坦克：默认看全图；底部控制条切到跟随后，跟随选中的玩家，
+  // 并可用左右方向键或「上一个 / 下一个」切换（缩放与游戏内跟随一致）。
   // 全图视野会把整张地图装进一个 3:2 的矩形里：非 3:2 的自定义地图会在地图外留边，
   // 但整张图始终完整可见，过渡过程中的视口也保持 3:2。
   // 活着时还可以手动在全图 / 跟随之间切换（桌面 V 键、移动端右侧的视野按钮），
@@ -3181,6 +3350,9 @@
   const DEATH_FULL_VIEW_DELAY = 2000; // 阵亡后保持跟随视角的时长（ms）
   const VIEW_ZOOM_OUT_MS = 600;       // 切到全图的过渡时长（阵亡拉远 / 手动切换）
   const VIEW_ZOOM_IN_MS = 500;        // 切回跟随的过渡时长（复活推近 / 手动切换）
+  // 观战换人 / 跟随目标复活时的平移时长。只挪位置、不变缩放，
+  // 所以比全图 ⇄ 跟随的缩放过渡更短，切换玩家时不会拖沓。
+  const SPECTATE_TARGET_PAN_MS = 350;
   // 跟随平滑：普通移动时视口不直接贴在坦克上，而是按指数曲线逐渐追上去，
   // 于是移动中坦克会暂时偏离画面中心（100px/s 时稳态落后约 48px，加速道具约 72px），
   // 停下后约 1 秒滑回正中。τ 越大镜头越"拖"，调手感只改这一个常量。
@@ -3219,6 +3391,9 @@
     lastCameraView = null;
     lastCameraAt = 0;
     fullViewManual = false;
+    // 观战者跨回合保留"跟随谁"的选择，但相机本身要直接到位，不能从上一回合的视口滑过来。
+    spectateTargetDirty = false;
+    spectateTargetAlivePrev = null;
     updateViewToggleUi();
   }
 
@@ -3236,11 +3411,27 @@
   // 全图 = 完整包含世界、且同样保持 3:2 的矩形（非 3:2 地图会在地图外留边）。
   // focus 是跟随模式下"应该出现在画面中心"的点（坦克位置），平滑跟随用它做安全绳；
   // 全图模式没有中心点，focus 为 null。
-  // 手动全图优先，并且阵亡后继续保持（否则会先被拉近到尸体再拉远，镜头来回抖一下）；
-  // 没有手动全图时：活着跟随；阵亡后前 2 秒停在阵亡位置，之后自动拉远到全图。
+  // 观战者：跟随选中的玩家（与游戏内完全相同的 720×480 视口、平滑和边界规则），
+  // 选「全图」或目标暂时不存在时才回到整图。
+  // 正式玩家：手动全图优先，并且阵亡后继续保持（否则会先被拉近到尸体再拉远，
+  // 镜头来回抖一下）；没有手动全图时：活着跟随；阵亡后前 2 秒停在阵亡位置，
+  // 之后自动拉远到全图。
   function desiredCamera(now) {
+    if (spectating) {
+      if (spectateMode === 'follow') {
+        const target = spectateTargetTank();
+        if (target) {
+          return {
+            mode: 'follow',
+            view: TankCamera.computeView(target.x, target.y, worldW, worldH),
+            focus: { x: target.x, y: target.y },
+          };
+        }
+      }
+      return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
+    }
     const self = tanks.find((t) => t.id === myId);
-    if (spectating || !self) return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
+    if (!self) return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
     if (fullViewManual) return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
     if (!self.alive && selfDeadSince !== null && now - selfDeadSince >= DEATH_FULL_VIEW_DELAY) {
       return { mode: 'full', view: TankCamera.fullView(worldW, worldH), focus: null };
@@ -3252,10 +3443,15 @@
     };
   }
 
-  // V 键 / 移动端视野按钮：活着时在全图与跟随之间切换。
+  // V 键 / 移动端视野按钮：在全图与跟随之间切换。
+  // 观战者切换的是观战视角（全图 / 跟随当前玩家）；正式玩家活着时才能切，
   // 阵亡时按键不生效（移动端按钮也随控件一起收起）；已打开的手动全图会保持到复活后。
   function toggleViewMode() {
-    if (spectating || views.game.classList.contains('hidden')) return;
+    if (views.game.classList.contains('hidden')) return;
+    if (spectating) {
+      setSpectateMode(spectateMode === 'follow' ? 'full' : 'follow');
+      return;
+    }
     const self = tanks.find((t) => t.id === myId);
     if (!self || !self.alive) return;
     fullViewManual = !fullViewManual;
@@ -3290,7 +3486,16 @@
       }
       cameraMode = desired.mode;
       updateViewToggleUi(); // 全图 / 跟随按钮的文字和高亮跟着镜头模式走
+      spectateTargetDirty = false; // 缩放过渡优先，不再叠加同一次切换的平移
+    } else if (spectateTargetDirty && lastCameraView) {
+      // 观战换人 / 跟随目标复活：缩放不变，只把视口平移过去。
+      cameraTransition = {
+        from: { ...lastCameraView },
+        start: now,
+        duration: SPECTATE_TARGET_PAN_MS,
+      };
     }
+    spectateTargetDirty = false; // 第一帧没有上一视口时直接到位，无需补动画
     let view = desired.view;
     if (cameraTransition) {
       const p = clampNum((now - cameraTransition.start) / cameraTransition.duration, 0, 1);
@@ -3381,7 +3586,19 @@
     if (!key) return;
     if (views.game.classList.contains('hidden')) return;
     e.preventDefault(); // 观战时也拦住方向键/空格，避免页面滚动
-    if (spectating) return;
+    if (spectating) {
+      // 跟随视角下用左右方向键切换玩家；长按只算一次，避免一路跳过好几个人。
+      // 全图模式下切换器是隐藏的，方向键不生效。
+      if (
+        !e.repeat &&
+        spectateMode === 'follow' &&
+        players.length > 1 &&
+        (e.code === 'ArrowLeft' || e.code === 'ArrowRight')
+      ) {
+        stepSpectateTarget(e.code === 'ArrowLeft' ? -1 : 1);
+      }
+      return;
+    }
     keyState[key] = true;
     updateInput();
   });
@@ -3599,6 +3816,15 @@
       e.preventDefault();
       toggleViewMode();
     });
+  }
+
+  function setupSpectatorBar() {
+    // 观战者没有坦克/虚拟摇杆，这条控制条在桌面和触屏上都要能点。
+    // 用 click 而不是 pointerdown：切换后按钮会保持焦点，键盘/读屏也能正常操作。
+    btnSpectateFull.addEventListener('click', () => setSpectateMode('full'));
+    btnSpectateFollow.addEventListener('click', () => setSpectateMode('follow'));
+    btnSpectatePrev.addEventListener('click', () => stepSpectateTarget(-1));
+    btnSpectateNext.addEventListener('click', () => stepSpectateTarget(1));
   }
 
   function setupMoveToggle() {
@@ -3844,6 +4070,7 @@
     // localStorage 不可用时保持默认
   }
   applyControlMode(controlMode, false);
+  setupSpectatorBar();
 
   if (isTouchDevice) {
     document.body.classList.add('is-touch');

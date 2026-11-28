@@ -267,6 +267,23 @@
       </div>
       <div id="spectator-banner" class="spectator-banner hidden" role="status">观战中 · 比赛结束后自动加入</div>
       <div id="respawn-banner" class="respawn-banner hidden" role="status"></div>
+      <!-- 观战控制条：仅观战者显示。全图时只有模式切换；跟随模式追加「上一个 / 当前玩家 / 下一个」。
+           悬浮在画布底部、结算遮罩之前，遮罩出现时会把它一起压住。 -->
+      <div id="spectator-bar" class="spectator-bar hidden" role="toolbar" aria-label="观战视角">
+        <div class="spectate-modes" role="group" aria-label="观战模式">
+          <button id="btn-spectate-full" class="spectate-mode active" type="button" aria-pressed="true">全图</button>
+          <button id="btn-spectate-follow" class="spectate-mode" type="button" aria-pressed="false">跟随</button>
+        </div>
+        <div id="spectate-target-nav" class="spectate-target-nav hidden">
+          <button id="btn-spectate-prev" class="spectate-step" type="button" aria-label="上一个玩家" title="上一个玩家（←）">‹</button>
+          <span id="spectate-target" class="spectate-target" aria-live="polite">
+            <span id="spectate-target-dot" class="spectate-target-dot" aria-hidden="true"></span>
+            <span id="spectate-target-name" class="spectate-target-name">—</span>
+            <span id="spectate-target-state" class="spectate-target-state hidden"></span>
+          </span>
+          <button id="btn-spectate-next" class="spectate-step" type="button" aria-label="下一个玩家" title="下一个玩家（→）">›</button>
+        </div>
+      </div>
       <div id="overlay-round" class="overlay hidden">
         <div class="overlay-card">
           <div id="overlay-title" class="overlay-title">回合结束</div>
