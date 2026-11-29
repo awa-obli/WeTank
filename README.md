@@ -46,6 +46,7 @@ npm start
 团队模式、暗黑模式是独立于具体模式的一个开关
 
 - **团队模式**：开启后玩家分为红蓝两队进行对抗；
+  - **固定出生区**：开启后两队开局与复活固定在本队出生区，关闭则全图随机。
 - **暗黑模式**：开启后玩家视野受限。
 
 ## 道具说明
@@ -71,30 +72,33 @@ npm start
 ## 项目结构
 
 ```
-package.json    依赖（ws）与 npm 脚本（start / test / test:e2e）
-
-server.js       HTTP + WebSocket 服务、房间与对局逻辑
-physics.js      圆-矩形扫掠碰撞与子弹反弹（墙体支持任意旋转角）
-maps.js         迷宫 / 空旷 / 对称 / 散块地图生成
-spawn.js        出生点与复活点选择（格心优先，自定义图从可达区域兜底）
-capture.js      占点模式：据点生成与进度状态机
-laser.js        激光路径与命中计算
-
-data/maps/      自定义地图 JSON，启动时自动加载
-
-public/index.html       页面骨架：首页 / 设置 / 房间列表 / 大厅 / 对战
-public/style.css        全局样式：首屏、设置、房间、大厅、HUD 与触屏控件
-public/client.js        前端主逻辑：WebSocket 连接、房间与对局状态、Canvas 渲染、键鼠与触屏输入
-public/map-core.js      共享地图几何：净空检测、可达区域、自由点采样、自定义图校验、团队出生区统计
-public/vision.js        暗黑模式视野：射线求交、墙体遮挡与可见多边形
-public/camera.js        视野跟随：固定 720×480 世界视口、平滑追赶与画布变换
-public/minimap.js       小地图：世界 → 小地图的等比布局与坐标映射
-public/editor.html      地图编辑器页面：绘制、校验与导入导出
-public/editor.css       地图编辑器样式
-public/editor.js        编辑器交互层：指针 / 键盘操作、画布绘制、属性面板、导入导出与草稿
-public/editor-core.js   编辑器纯逻辑：墙体构造、吸附、命中测试、缩放旋转、出生区构造、撤销历史、序列化
-
-tests/          单元测试（node --test）与 WebSocket 端到端测试
+.
+├── package.json          依赖（ws）与 npm 脚本（start / test / test:e2e）
+├── server.js             HTTP + WebSocket 服务、房间与对局逻辑
+├── physics.js            圆-矩形扫掠碰撞与子弹反弹（墙体支持任意旋转角）
+├── maps.js               迷宫 / 空旷 / 对称 / 散块地图生成
+├── spawn.js              出生点与复活点选择（格心优先，自定义图从可达区域兜底）
+├── capture.js            占点模式：据点生成与进度状态机
+├── laser.js              激光路径与命中计算
+│
+├── data/
+│   └── maps/             自定义地图 JSON，启动时自动加载
+│
+├── public/
+│   ├── index.html        页面骨架：首页 / 设置 / 房间列表 / 大厅 / 对战
+│   ├── style.css         全局样式：首屏、设置、房间、大厅、HUD 与触屏控件
+│   ├── client.js         前端主逻辑：WebSocket 连接、房间与对局状态、Canvas 渲染、键鼠与触屏输入
+│   ├── map-core.js       共享地图几何：净空检测、可达区域、自由点采样、自定义图校验、团队出生区统计
+│   ├── vision.js         暗黑模式视野：射线求交、墙体遮挡与可见多边形
+│   ├── camera.js         视野跟随：固定 720×480 世界视口、平滑追赶与画布变换
+│   ├── minimap.js        小地图：世界 → 小地图的等比布局与坐标映射
+│   ├── theme.js          游戏内 UI 主题：从地图墙 / 地板色推导色相与饱和度
+│   ├── editor.html       地图编辑器页面：绘制、校验与导入导出
+│   ├── editor.css        地图编辑器样式
+│   ├── editor.js         编辑器交互层：指针 / 键盘操作、画布绘制、属性面板、导入导出与草稿
+│   └── editor-core.js    编辑器纯逻辑：墙体构造、吸附、命中测试、缩放旋转、出生区构造、撤销历史、序列化
+│
+└── tests/                单元测试（node --test）与 WebSocket 端到端测试
 ```
 
 ## 测试
@@ -105,3 +109,7 @@ npm test          # 单元测试，无需启动服务
 # 端到端测试：先在另一个终端执行 npm start
 npm run test:e2e  # 默认连 ws://127.0.0.1:8080
 ```
+
+## License
+
+[MIT License](LICENSE)

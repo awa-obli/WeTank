@@ -350,7 +350,7 @@ function teamBase() {
   };
 }
 
-test('团队出生区：可选字段，越界 / 未知队伍 / 太小报错，重叠与单队只警告', () => {
+test('团队出生区：可选字段，越界 / 未知队伍 / 太小 / 只画一队报错，重叠只警告', () => {
   // 旧地图没有该字段：校验通过，归一化成两个空数组。
   const plain = mapCore.validateMapRecord(teamBase());
   assert.equal(plain.ok, true, plain.errors.join('；'));
@@ -398,8 +398,8 @@ test('团队出生区：可选字段，越界 / 未知队伍 / 太小报错，�
     ...teamBase(),
     teamSpawns: { red: [{ x: 0, y: 0, w: 320, h: 640 }] },
   });
-  assert.equal(onlyRed.ok, true, '只设置一队只警告，不阻止导出');
-  assert.ok(onlyRed.warnings.some((w) => w.includes('只设置了红队')));
+  assert.equal(onlyRed.ok, false, '只画一队必须报错，不能导出');
+  assert.ok(onlyRed.errors.some((e) => e.includes('必须同时设置')));
 
   const overlap = mapCore.validateMapRecord({
     ...teamBase(),

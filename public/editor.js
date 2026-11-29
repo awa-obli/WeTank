@@ -492,6 +492,9 @@
     )).length;
 
     const errors = result.errors.slice();
+    // map-core 的"完全在地图外"提示和上面的越界错误重复，过滤掉。
+    // 必须先声明 warnings 再往下追加：下面的出生区容量检查也会 push 提示。
+    const warnings = result.warnings.filter((text) => !text.includes('完全在地图外'));
     if (outside > 0) {
       errors.push(`有 ${outside} 面墙超出地图边界，请拖回地图内`);
     }
@@ -515,8 +518,6 @@
         }
       }
     }
-    // map-core 的"完全在地图外"提示和上面的越界错误重复，过滤掉。
-    const warnings = result.warnings.filter((text) => !text.includes('完全在地图外'));
     const ok = result.ok && outside === 0;
 
     renderIssues(els.errors, errors, 'error');

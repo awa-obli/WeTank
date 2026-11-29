@@ -594,6 +594,14 @@ h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; margin: 0; }
 .dark-mode-row:disabled { cursor: not-allowed; opacity: .55; }
 .team-mode-row:disabled[aria-checked="true"],
 .dark-mode-row:disabled[aria-checked="true"] { opacity: .85; }
+/* 团队模式的子选项：靠缩进 + 左侧虚线引导线表达层级。 */
+.team-sub-options {
+  margin-left: 11px;
+  padding-left: 13px;
+  border-left: 2px dashed rgba(143, 189, 182, .45);
+}
+/* 固定团队出生点是团队模式的子开关，紧跟在团队模式下面 */
+.fixed-team-spawns { margin-top: 8px; }
 .team-shuffle { margin-top: 10px; }
 
 /* 初始血量：数字输入 + 两侧 −/+ 微调；非房主整组禁用，只读显示当前值 */

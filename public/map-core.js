@@ -662,8 +662,9 @@
       warnings.push('地板颜色接近纯黑，暗黑模式下视野边界可能不明显');
     }
 
-    // 团队出生区同样是可选项：没有该字段的旧地图 / 非团队玩法完全不受影响。
-    // 这里只拦"数据不合法"（越界、太小、未知队伍），容量和重叠交给运行时统计/警告。
+    // 团队出生区同样是可选项：两个字段都不写（或都为空）的旧地图完全不受影响，
+    // 此时服务端会按和自动生成地图相同的算法补左右出生带。一旦要画，红蓝必须同时画。
+    // 这里拦"数据不合法"（越界、太小、未知队伍、只画一队），容量和重叠交给运行时统计/警告。
     const teamSpawns = { red: [], blue: [] };
     if (raw.teamSpawns != null) {
       if (typeof raw.teamSpawns !== 'object' || Array.isArray(raw.teamSpawns)) {
@@ -720,7 +721,7 @@
         const hasRed = teamSpawns.red.length > 0;
         const hasBlue = teamSpawns.blue.length > 0;
         if (hasRed !== hasBlue) {
-          warnings.push(`只设置了${hasRed ? '红队' : '蓝队'}出生区，另一队仍会全图随机`);
+          errors.push(`红蓝两队的出生区必须同时设置（当前只设置了${hasRed ? '红队' : '蓝队'}）`);
         }
         if (hasRed && hasBlue) {
           const overlap = teamSpawns.red.some((red) => (

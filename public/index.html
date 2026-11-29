@@ -182,7 +182,14 @@
               <span class="toggle-box" aria-hidden="true"></span>
               <span class="toggle-name">团队模式</span>
             </button>
-            <button id="btn-shuffle-teams" class="map-option team-shuffle hidden" type="button">重新分队</button>
+            <!-- 团队模式的子选项：缩进 + 左侧引导线。 -->
+            <div id="team-sub-options" class="team-sub-options hidden" role="group" aria-label="团队模式选项">
+              <button id="btn-fixed-team-spawns" class="team-mode-row fixed-team-spawns" type="button" role="checkbox" aria-checked="true" aria-label="固定团队出生区开关" disabled>
+                <span class="toggle-box" aria-hidden="true"></span>
+                <span class="toggle-name">固定团队出生区</span>
+              </button>
+              <button id="btn-shuffle-teams" class="map-option team-shuffle" type="button">重新分队</button>
+            </div>
             <button id="btn-dark-mode" class="dark-mode-row" type="button" role="checkbox" aria-checked="false" aria-label="暗黑模式开关" disabled>
               <span class="toggle-box" aria-hidden="true"></span>
               <span class="toggle-name">暗黑模式</span>

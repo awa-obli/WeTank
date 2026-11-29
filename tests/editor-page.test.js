@@ -145,6 +145,19 @@ test('大厅设置区块顺序：地图选择在地图类型上方，地图列�
   assert.ok(html.indexOf('>初始血量<') > html.indexOf('>胜利分数<'));
 });
 
+test('编辑器校验：出生区容量提示先声明 warnings 再使用', () => {
+  const js = read('editor.js');
+  const start = js.indexOf('function updateValidation()');
+  assert.ok(start >= 0, '找不到 updateValidation');
+  // 截到下一个顶层函数（编辑器 IIFE 内缩进 2 空格），避免把后面的代码算进来。
+  const nextFn = js.indexOf('\n  function ', start + 1);
+  const body = js.slice(start, nextFn > start ? nextFn : undefined);
+  const declared = body.indexOf('const warnings =');
+  const firstPush = body.indexOf('warnings.push(');
+  assert.ok(declared >= 0, 'updateValidation 里缺少 warnings 声明');
+  assert.ok(firstPush > declared, 'warnings 必须在第一次 push 之前声明，否则会触发 TDZ');
+});
+
 test('静态服务器为页面/脚本/样式配置了 MIME', () => {
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.match(server, /'\.html': 'text\/html; charset=utf-8'/);

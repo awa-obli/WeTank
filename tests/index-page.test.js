@@ -65,3 +65,24 @@ test('脚本按依赖顺序加载', () => {
   assert.ok(order.every((i) => i >= 0), 'script 标签不完整');
   assert.deepEqual(order, [...order].sort((a, b) => a - b), `脚本顺序必须是 ${files.join(' → ')}`);
 });
+
+test('团队模式的子选项嵌在团队模式块内，并用缩进和虚线引导线体现层级', () => {
+  const html = read('index.html');
+  const teamBtn = html.indexOf('id="btn-team-mode"');
+  const sub = html.indexOf('id="team-sub-options"');
+  const dark = html.indexOf('id="btn-dark-mode"');
+  assert.ok(teamBtn >= 0, 'index.html 缺少 #btn-team-mode');
+  assert.ok(sub > teamBtn, '#team-sub-options 必须排在团队模式之后');
+  assert.ok(dark > sub, '暗黑模式应排在团队子选项之后，保持顶层开关位置');
+
+  const block = html.slice(sub, dark);
+  for (const id of ['btn-fixed-team-spawns', 'btn-shuffle-teams']) {
+    assert.match(block, new RegExp(`id="${id}"`), `团队子选项容器里缺少 #${id}`);
+  }
+
+  const css = read('style.css');
+  const subRule = /\.team-sub-options\s*\{([^}]*)\}/.exec(css);
+  assert.ok(subRule, 'style.css 缺少 .team-sub-options 规则');
+  assert.match(subRule[1], /border-left:\s*2px\s+dashed/, '子选项应有虚线引导线');
+  assert.match(subRule[1], /padding-left:\s*\d+px/, '子选项应有缩进');
+});

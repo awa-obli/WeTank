@@ -311,6 +311,26 @@ function buildRects(wallsV, wallsH, cols, rows, cell, wallThick) {
   return rects;
 }
 
+// ---------- 团队出生区 ----------
+// 自动生成地图没有手工画的出生区，这里按"红左蓝右、各占一条边"给出确定性的两块矩形：
+// 每队占地图宽度的约 1/4（至少 2 列），整高，两块不会重叠。
+// 生成地图的墙体只落在格子边界上，区域内的格心一定净空，所以容量 = 区域覆盖的格心数。
+// 区域只跟 cols/rows 有关，每回合重新生成地图也不会换边。
+const TEAM_SPAWN_BAND_RATIO = 0.25;
+const TEAM_SPAWN_MIN_BAND = 2;
+
+function buildTeamSpawnZones(cols, rows, cell = 80) {
+  const safeCell = Number(cell) > 0 ? Number(cell) : 80;
+  const bandCols = Math.max(TEAM_SPAWN_MIN_BAND, Math.round(cols * TEAM_SPAWN_BAND_RATIO));
+  // 极窄地图上也不能让两块区域在中线重叠，最多各占一半列数。
+  const w = Math.min(bandCols, Math.max(1, Math.floor(cols / 2))) * safeCell;
+  const h = rows * safeCell;
+  return {
+    red: [{ x: 0, y: 0, w, h }],
+    blue: [{ x: cols * safeCell - w, y: 0, w, h }],
+  };
+}
+
 /**
  * 按类型生成一局地图。
  *
@@ -350,4 +370,5 @@ module.exports = {
   generateSymmetric,
   generateScatter,
   buildRects,
+  buildTeamSpawnZones,
 };

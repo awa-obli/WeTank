@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const WebSocket = require('ws');
 const physics = require('./physics');
 const { pickSpawnCells, pickRespawnCell } = require('./spawn');
-const { generateMap } = require('./maps');
+const { generateMap, buildTeamSpawnZones } = require('./maps');
 const mapCore = require('./public/map-core');
 const {
   LASER_LENGTH,
@@ -308,20 +308,24 @@ function buildCustomMap(record, source = '') {
   if (freeSpace.spots.length === 0) {
     throw new Error('地图里没有坦克可以站立的空间');
   }
-  // 团队出生区（可选）：加载时按"区内容量"预计算一次，开局前按实际红蓝人数校验。
-  // 没有 teamSpawns 的旧地图 teamSpawns 为空、teamSpawnStats 为 null，行为不变。
+  // 团队出生区：地图里画了就用地图的；没画（旧地图）就用和自动生成地图相同的
+  // 左右出生带算法（红队贴左、蓝队贴右），按这张图的实际尺寸与墙体统计容量。
+  // 两种来源都在加载时预计算一次，开局前再按实际红蓝人数校验。
   const teamSpawns = mapCore.normalizeTeamSpawns(result.map.teamSpawns);
-  const teamSpawnStats = mapCore.hasTeamSpawns(teamSpawns)
-    ? mapCore.teamSpawnStats({
-      rects: maze.rects,
-      freeSpace,
-      cols: maze.cols,
-      rows: maze.rows,
-      cell: maze.cell,
-      tankRadius: TANK_RADIUS,
-      teamSpawns,
-    })
-    : null;
+  if (!mapCore.hasTeamSpawns(teamSpawns)) {
+    const zones = buildTeamSpawnZones(maze.cols, maze.rows, maze.cell);
+    teamSpawns.red = zones.red;
+    teamSpawns.blue = zones.blue;
+  }
+  const teamSpawnStats = mapCore.teamSpawnStats({
+    rects: maze.rects,
+    freeSpace,
+    cols: maze.cols,
+    rows: maze.rows,
+    cell: maze.cell,
+    tankRadius: TANK_RADIUS,
+    teamSpawns,
+  });
   return {
     name: result.map.name,
     cols: maze.cols,
@@ -471,6 +475,9 @@ class Room {
     // 团队对抗开关：对所有模式生效，只在大厅可改。关闭时所有人的 team=null，
     // 开启时由 ensureTeams 自动分成红/蓝两队。
     this.teamMode = false;
+    // 团队模式的子开关：固定团队出生区，默认打开。自动生成地图按尺寸生成左右两条
+    // 出生带；自定义地图优先用编辑器画好的 teamSpawns，没画时按同一套算法自动补上。
+    this.fixedTeamSpawns = true;
     // 暗黑模式开关：与团队对抗并列的房间级开关，同样只在大厅可改。
     // 开启后由客户端按"面朝 90° 扇形 + 近身小圈、墙体遮挡"裁掉视野，服务端只负责广播标志。
     this.darkMode = false;
@@ -544,6 +551,8 @@ class Room {
       mode: this.mode,
       // 团队对抗开关与四类团队统计都下发，客户端按当前模式选用对应的一份。
       teamMode: this.teamMode,
+      // 团队模式的子开关：固定团队出生区（默认打开）。
+      fixedTeamSpawns: this.fixedTeamSpawns,
       darkMode: this.darkMode,
       teamKills: { ...this.teamKills },
       teamCaptures: { ...this.teamCaptures },
@@ -677,6 +686,44 @@ class Room {
     }
   }
 
+  // 本回合是否真的使用固定团队出生区：团队模式 + 子开关。
+  // 自定义地图没有画出生区时也会按同一套左右出生带算法生成，所以不需要额外的可用性判断。
+  // 关闭时 teamSpawns 保持 null，开局/复活回到全图随机。
+  usesFixedTeamSpawns() {
+    return this.teamMode && this.fixedTeamSpawns;
+  }
+
+  // 固定团队出生区子开关。是否允许切换（团队模式已开）由消息处理器校验。
+  setFixedTeamSpawns(enabled) {
+    const next = !!enabled;
+    if (this.fixedTeamSpawns === next) return false;
+    this.fixedTeamSpawns = next;
+    return true;
+  }
+
+  // 这一局该用的出生区与容量统计；不使用固定出生区时返回 null。
+  // 自动生成地图按地图档位预算（startMatch 时 this.cols 可能还没跟上刚改的地图大小），
+  // 自定义地图直接复用加载时算好的 teamSpawns / teamSpawnStats
+  // （没画出生区的图在 buildCustomMap 里已经补上和自动生成地图一样的左右出生带）。
+  upcomingTeamSpawns() {
+    if (!this.usesFixedTeamSpawns()) return null;
+    if (this.mapSource === 'custom') {
+      const custom = getCustomMap(this.customMapKey);
+      if (!custom) return null;
+      return { spawns: custom.teamSpawns, stats: custom.teamSpawnStats };
+    }
+    const preset = MAP_PRESETS[this.mapSize];
+    const spawns = buildTeamSpawnZones(preset.cols, preset.rows, CELL);
+    const stats = mapCore.teamSpawnStats({
+      cols: preset.cols,
+      rows: preset.rows,
+      cell: CELL,
+      tankRadius: TANK_RADIUS,
+      teamSpawns: spawns,
+    });
+    return { spawns, stats };
+  }
+
   // 开关暗黑模式。视野裁剪完全是客户端渲染行为，这里只保存并广播标志；
   // 与团队对抗、具体游戏模式都互相独立，互不影响。
   setDarkMode(enabled) {
@@ -753,17 +800,22 @@ class Room {
       this.startError = `自定义地图「${custom.name}」可用出生点不足（需要 ${this.players.size} 个，当前 ${available} 个）`;
       return false;
     }
-    // 团队模式 + 这张图设置了出生区：按实际红蓝人数检查各自区域能不能放下。
+    // 固定团队出生区：按实际红蓝人数检查各自区域能不能放下。
     // 队长手动换队可能造成 8:2 这种不均衡，所以必须按真实人数而不是固定 5 人校验。
-    if (custom && this.teamMode && custom.teamSpawnStats) {
+    // 自动生成地图用地图档位预算（此时 this.cols 可能还没跟上刚改的地图大小）。
+    const teamSpawnSetup = this.upcomingTeamSpawns();
+    if (teamSpawnSetup) {
       const counts = this.teamCounts();
       for (const team of TEAM_KEYS) {
-        if (!Array.isArray(custom.teamSpawns[team]) || custom.teamSpawns[team].length === 0) continue;
+        if (!Array.isArray(teamSpawnSetup.spawns[team]) || teamSpawnSetup.spawns[team].length === 0) continue;
         const need = counts[team];
-        const usable = custom.teamSpawnStats[team] ? custom.teamSpawnStats[team].usable : 0;
+        const teamStats = teamSpawnSetup.stats && teamSpawnSetup.stats[team];
+        const usable = teamStats ? teamStats.usable : 0;
         if (usable < need) {
-          this.startError = `自定义地图「${custom.name}」${mapCore.TEAM_NAMES[team]}出生区放不下 ${need} 人`
-            + `（可用出生点 ${usable} 个），请换队或调整地图`;
+          const where = custom ? `自定义地图「${custom.name}」` : '当前地图';
+          const hint = custom ? '请换队或调整地图' : '请换队或调整地图大小';
+          this.startError = `${where}${mapCore.TEAM_NAMES[team]}出生区放不下 ${need} 人`
+            + `（可用出生点 ${usable} 个），${hint}`;
           return false;
         }
       }
@@ -906,11 +958,6 @@ class Room {
       };
       // 自定义图整场比赛不变，加载时算好的可达区域直接复用。
       this.freeSpace = custom.freeSpace;
-      // 团队出生区只对"自定义地图 + 团队模式"生效；非团队模式保持 null（全图随机）。
-      if (this.teamMode && custom.teamSpawns && mapCore.hasTeamSpawns(custom.teamSpawns)) {
-        this.teamSpawns = custom.teamSpawns;
-        this.teamSpawnStats = custom.teamSpawnStats;
-      }
     } else {
       const preset = MAP_PRESETS[this.mapSize];
       this.cols = preset.cols;
@@ -929,6 +976,14 @@ class Room {
         rects: map.rects,
         colors: { ...mapCore.DEFAULT_MAP_COLORS },
       };
+    }
+    // 固定团队出生区：团队模式 + 子开关时，本回合按队伍分区出生/复活。
+    // 自动生成地图用左右两条出生带（红左蓝右）；自定义地图优先用编辑器画好的区域，
+    // 没画时按同一套算法自动补上。条件不满足时保持 null，回到全图随机。
+    const teamSpawnSetup = this.upcomingTeamSpawns();
+    if (teamSpawnSetup) {
+      this.teamSpawns = teamSpawnSetup.spawns;
+      this.teamSpawnStats = teamSpawnSetup.stats;
     }
     this.bullets = [];
     this.items = [];
@@ -2543,6 +2598,7 @@ wss.on('connection', (ws) => {
         spectating: false, players: room.playerList(), spectators: [],
         mapType: room.mapType, mapSize: room.mapSize, mapSource: room.mapSource, maxHp: room.maxHp,
         mode: room.mode, teamMode: room.teamMode, darkMode: room.darkMode,
+        fixedTeamSpawns: room.fixedTeamSpawns,
         killTarget: room.killTarget, captureTarget: room.captureTarget,
         collectTarget: room.collectTarget, winScore: room.winScore, captureTime: CAPTURE_TIME,
         respawnDelay: BRAWL_RESPAWN_DELAY,
@@ -2583,6 +2639,7 @@ wss.on('connection', (ws) => {
           spectating: true, players: room.playerList(), spectators: room.spectatorList(),
           mapType: room.mapType, mapSize: room.mapSize, mapSource: room.mapSource, maxHp: room.maxHp,
           mode: room.mode, teamMode: room.teamMode, darkMode: room.darkMode,
+          fixedTeamSpawns: room.fixedTeamSpawns,
           killTarget: room.killTarget, captureTarget: room.captureTarget,
           collectTarget: room.collectTarget, winScore: room.winScore, captureTime: CAPTURE_TIME,
           respawnDelay: BRAWL_RESPAWN_DELAY,
@@ -2609,6 +2666,7 @@ wss.on('connection', (ws) => {
         spectating: false, players: room.playerList(), spectators: room.spectatorList(),
         mapType: room.mapType, mapSize: room.mapSize, mapSource: room.mapSource, maxHp: room.maxHp,
         mode: room.mode, teamMode: room.teamMode, darkMode: room.darkMode,
+        fixedTeamSpawns: room.fixedTeamSpawns,
         killTarget: room.killTarget, captureTarget: room.captureTarget,
         collectTarget: room.collectTarget, winScore: room.winScore, captureTime: CAPTURE_TIME,
         respawnDelay: BRAWL_RESPAWN_DELAY,
@@ -2797,6 +2855,25 @@ wss.on('connection', (ws) => {
         return;
       }
       if (currentRoom.setTeamMode(msg.enabled === true)) currentRoom.broadcastRoom();
+      return;
+    }
+
+    if (msg.type === 'set_fixed_team_spawns') {
+      // 固定团队出生区是团队模式的子开关，同样只有房主、只有大厅可改；
+      // 团队模式没开时不允许修改。
+      if (currentRoom.hostId !== playerId) {
+        ws.send(JSON.stringify({ type: 'error', message: '只有房主可以修改固定团队出生区' }));
+        return;
+      }
+      if (currentRoom.state !== 'lobby') {
+        ws.send(JSON.stringify({ type: 'error', message: '游戏进行中不能修改固定团队出生区' }));
+        return;
+      }
+      if (!currentRoom.teamMode) {
+        ws.send(JSON.stringify({ type: 'error', message: '请先开启团队模式' }));
+        return;
+      }
+      if (currentRoom.setFixedTeamSpawns(msg.enabled === true)) currentRoom.broadcastRoom();
       return;
     }
 

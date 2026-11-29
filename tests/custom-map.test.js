@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const mapCore = require('../public/map-core');
+const { buildTeamSpawnZones } = require('../maps');
 const {
   Room,
   TANK_RADIUS,
@@ -459,10 +460,14 @@ test('buildCustomMap：团队出生区与容量统计随地图一起加载', () 
     assert.ok(map.teamSpawnStats.red.usable > 30, '红队区域应能放下满编');
     assert.ok(map.teamSpawnStats.blue.usable > 30);
 
-    // 没有 teamSpawns 的旧地图：统计为 null，行为不变。
+    // 没有 teamSpawns 的旧地图：按和自动生成地图相同的算法补上左右出生带。
     const plain = registerCustomMap({ ...sampleRecord(), name: '无出生区' }, 'plain.json');
-    assert.deepEqual(plain.teamSpawns, { red: [], blue: [] });
-    assert.equal(plain.teamSpawnStats, null);
+    const fallback = buildTeamSpawnZones(plain.cols, plain.rows, plain.cell);
+    assert.deepEqual(plain.teamSpawns, fallback);
+    assert.ok(plain.teamSpawnStats, '自动补的出生带也要有容量统计');
+    assert.equal(plain.teamSpawnStats.red.zones, 1);
+    assert.ok(plain.teamSpawnStats.red.usable >= 10, '红队出生带应能放下满编');
+    assert.ok(plain.teamSpawnStats.blue.usable >= 10, '蓝队出生带应能放下满编');
   } finally {
     clearCustomMaps();
   }
@@ -539,7 +544,7 @@ test('团队模式：出生区放不下该队人数时拒绝开局', () => {
   }
 });
 
-test('非团队模式忽略出生区；没有设置出生区的团队模式仍然全图随机', () => {
+test('非团队模式忽略出生区；没有设置出生区的团队模式使用自动生成的出生带', () => {
   clearCustomMaps();
   const map = registerCustomMap(teamSpawnRecord(), 'team.json');
   // 非团队：即使地图有出生区也不启用，room.teamSpawns 保持 null。
@@ -558,15 +563,18 @@ test('非团队模式忽略出生区；没有设置出生区的团队模式仍�
   selectCustomMap(teamRoom, plain.key);
   setTeams(teamRoom, { p1: 'red', p2: 'blue' });
   try {
+    const zones = buildTeamSpawnZones(plain.cols, plain.rows, plain.cell);
     assert.equal(teamRoom.startMatch(), true, teamRoom.startError);
-    assert.equal(teamRoom.teamSpawns, null, '没有出生区时不启用分区');
+    assert.deepEqual(teamRoom.teamSpawns, zones, '没有出生区时按同一套算法补左右出生带');
+    assert.ok(inZone(teamRoom.players.get('p1').x, teamRoom.players.get('p1').y, zones.red[0]));
+    assert.ok(inZone(teamRoom.players.get('p2').x, teamRoom.players.get('p2').y, zones.blue[0]));
   } finally {
     teamRoom.stopTicking();
     clearCustomMaps();
   }
 });
 
-test('团队出生区：非法区域在加载阶段就被拒绝', () => {
+test('团队出生区：非法区域和只画一队在加载阶段就被拒绝', () => {
   clearCustomMaps();
   try {
     assert.throws(
@@ -575,6 +583,13 @@ test('团队出生区：非法区域在加载阶段就被拒绝', () => {
         teamSpawns: { red: [{ x: 900, y: 0, w: 200, h: 100 }] },
       }, 'bad.json'),
       /超出地图边界/
+    );
+    assert.throws(
+      () => registerCustomMap({
+        ...teamSpawnRecord(),
+        teamSpawns: { red: [{ x: 0, y: 0, w: 320, h: 640 }] },
+      }, 'half.json'),
+      /必须同时设置/
     );
     assert.throws(
       () => registerCustomMap({

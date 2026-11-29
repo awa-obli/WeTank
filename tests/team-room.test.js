@@ -91,11 +91,17 @@ async function main() {
   const host = await createRoom('房主');
   check(host.joined.mode === 'brawl', `新房默认仍是大乱斗（实际 ${host.joined.mode}）`);
   check(host.joined.teamMode === false, '新房默认关闭团队对抗');
+  check(host.joined.fixedTeamSpawns === true, '新房默认打开固定团队出生区');
 
   // 团队模式已从模式列表移除：旧客户端再发 team 应被拒绝。
   send(host.client, { type: 'set_mode', mode: 'team' });
   let err = await waitForMsg(host.client, (m) => m.type === 'error', 'error(旧团队模式)');
   check(/无效的游戏模式/.test(err.message), `旧 team 模式被拒绝：${err.message}`);
+
+  // 团队模式没开时不能改固定团队出生区。
+  send(host.client, { type: 'set_fixed_team_spawns', enabled: false });
+  err = await waitForMsg(host.client, (m) => m.type === 'error', 'error(未开团队改固定出生区)');
+  check(/团队模式/.test(err.message), `未开团队模式拒绝修改固定出生区：${err.message}`);
 
   send(host.client, { type: 'set_team_mode', enabled: true });
   const modeUpdate = await waitForMsg(
@@ -105,6 +111,22 @@ async function main() {
   );
   check(modeUpdate.players.length === 1 && modeUpdate.players[0].team === 'red', '开启后房主自动分到红队');
   check(modeUpdate.mode === 'brawl', '团队对抗不改变当前游戏模式');
+  check(modeUpdate.fixedTeamSpawns === true, '开启团队后固定出生区默认打开');
+
+  // 固定团队出生区开关：房主可在大厅来回切换。
+  send(host.client, { type: 'set_fixed_team_spawns', enabled: false });
+  await waitForMsg(
+    host.client,
+    (m) => m.type === 'room_update' && m.teamMode === true && m.fixedTeamSpawns === false,
+    'room_update(关闭固定出生区)'
+  );
+
+  send(host.client, { type: 'set_fixed_team_spawns', enabled: true });
+  await waitForMsg(
+    host.client,
+    (m) => m.type === 'room_update' && m.teamMode === true && m.fixedTeamSpawns === true,
+    'room_update(打开固定出生区)'
+  );
 
   const g1 = await joinRoom('队员A', host.joined.code);
   const g2 = await joinRoom('队员B', host.joined.code);
@@ -154,6 +176,10 @@ async function main() {
   send(g1.client, { type: 'set_team_mode', enabled: false });
   err = await waitForMsg(g1.client, (m) => m.type === 'error', 'error(非房主开关)');
   check(/房主/.test(err.message), `非房主不能改团队对抗：${err.message}`);
+
+  send(g1.client, { type: 'set_fixed_team_spawns', enabled: false });
+  err = await waitForMsg(g1.client, (m) => m.type === 'error', 'error(非房主固定出生区)');
+  check(/房主/.test(err.message), `非房主不能改固定团队出生区：${err.message}`);
 
   send(g1.client, { type: 'set_player_team', targetId: host.joined.playerId, team: 'blue' });
   err = await waitForMsg(g1.client, (m) => m.type === 'error', 'error(非房主换队)');
@@ -275,6 +301,19 @@ async function main() {
   check(
     state.teamCaptures && typeof state.teamCaptures.red === 'number',
     'state 带团队占领分'
+  );
+
+  // 固定出生区默认打开：自动生成地图红队出生在左半场、蓝队出生在右半场。
+  const halfW = start.worldW / 2;
+  const redTanks = state.tanks.filter((t) => t.team === 'red');
+  const blueTanks = state.tanks.filter((t) => t.team === 'blue');
+  check(
+    redTanks.length > 0 && redTanks.every((t) => t.x < halfW),
+    `固定出生区：红队开局在左半场（${redTanks.map((t) => t.x).join(',')}）`
+  );
+  check(
+    blueTanks.length > 0 && blueTanks.every((t) => t.x > halfW),
+    `固定出生区：蓝队开局在右半场（${blueTanks.map((t) => t.x).join(',')}）`
   );
 
   // ---------- 对局中限制 ----------

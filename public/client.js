@@ -58,6 +58,8 @@
   const modePickerEl = document.getElementById('mode-picker');
   const modeDescEl = document.getElementById('mode-desc');
   const btnTeamMode = document.getElementById('btn-team-mode');
+  const teamSubOptionsEl = document.getElementById('team-sub-options');
+  const btnFixedTeamSpawns = document.getElementById('btn-fixed-team-spawns');
   const btnDarkMode = document.getElementById('btn-dark-mode');
   const btnShuffleTeams = document.getElementById('btn-shuffle-teams');
   const killTargetGroup = document.getElementById('kill-target-group');
@@ -158,6 +160,9 @@
   let maxHp = 5; // 房间级设置：每回合初始血量，以服务端广播为准；只有房主能改
   let mode = 'brawl'; // 房间级设置：brawl=大乱斗 / collect=收集 / capture=占点 / classic=经典
   let teamMode = false; // 房间级开关：对所有模式生效，开启后红蓝分队、胜负按队伍统计
+  // 团队模式的子开关：固定团队出生区。默认打开；自定义地图没画出生区时，
+  // 服务端会按和自动生成地图相同的左右出生带算法生成，所以始终可用。
+  let fixedTeamSpawns = true;
   let darkMode = false; // 房间级开关：开启后客户端只渲染面朝 90° 扇形 + 近身小圈，墙体遮挡，其余全黑
   let killTarget = 10; // 大乱斗胜利所需击杀数（团队对抗下为队伍总击杀），以服务端广播为准
   let captureTarget = 3; // 占点模式胜利所需占领次数（团队对抗下为队伍占领数），以服务端广播为准
@@ -276,6 +281,11 @@
   }
   function isDarkMode() {
     return darkMode;
+  }
+  // 固定团队出生区是否真的生效：团队模式开 + 子开关开。
+  // 大厅勾选框按这个“有效状态”渲染。
+  function isFixedTeamSpawnsActive() {
+    return isTeamMode() && fixedTeamSpawns;
   }
   function isCaptureMode() {
     return mode === 'capture';
@@ -520,6 +530,10 @@
   btnTeamMode.addEventListener('click', () => {
     if (myId !== hostId) return;
     send({ type: 'set_team_mode', enabled: !isTeamMode() });
+  });
+  btnFixedTeamSpawns.addEventListener('click', () => {
+    if (myId !== hostId || !isTeamMode()) return;
+    send({ type: 'set_fixed_team_spawns', enabled: !isFixedTeamSpawnsActive() });
   });
   btnDarkMode.addEventListener('click', () => {
     if (myId !== hostId) return;
@@ -943,6 +957,7 @@
       mode = 'brawl';
     }
     if (typeof msg.teamMode === 'boolean') teamMode = msg.teamMode;
+    if (typeof msg.fixedTeamSpawns === 'boolean') fixedTeamSpawns = msg.fixedTeamSpawns;
     if (typeof msg.darkMode === 'boolean') darkMode = msg.darkMode;
     if (Number.isInteger(msg.killTarget)) killTarget = msg.killTarget;
     if (Number.isInteger(msg.captureTarget)) captureTarget = msg.captureTarget;
@@ -1143,6 +1158,7 @@
     spectating = false;
     resetSpectateState();
     teamMode = false;
+    fixedTeamSpawns = true;
     darkMode = false;
     mapSource = 'generated';
     customMapInfo = null;
@@ -1297,6 +1313,7 @@
 
     renderModePicker();
     renderTeamModeSetting();
+    renderFixedTeamSpawnsSetting();
     renderDarkModeSetting();
     renderMapSourcePicker();
     renderMapTypePicker();
@@ -1310,13 +1327,22 @@
   }
 
   // 团队模式勾选框：只做只读渲染，点击后等服务端 room_update 回来再更新。
+  // 固定团队出生区和「重新分队」都收在 #team-sub-options 里，随团队模式一起显隐。
   function renderTeamModeSetting() {
     const amHost = myId === hostId;
     const on = isTeamMode();
     btnTeamMode.disabled = !amHost;
     btnTeamMode.setAttribute('aria-checked', on ? 'true' : 'false');
-    btnShuffleTeams.classList.toggle('hidden', !on);
+    teamSubOptionsEl.classList.toggle('hidden', !on);
     btnShuffleTeams.disabled = !amHost;
+  }
+
+  // 固定团队出生区：团队模式的子开关，显隐由 #team-sub-options 统一控制。
+  // 自定义地图没画出生区时服务端会按同样的左右出生带算法生成，因此不需要禁用。
+  function renderFixedTeamSpawnsSetting() {
+    const amHost = myId === hostId;
+    btnFixedTeamSpawns.disabled = !amHost;
+    btnFixedTeamSpawns.setAttribute('aria-checked', isFixedTeamSpawnsActive() ? 'true' : 'false');
   }
 
   // 暗黑模式勾选框：与团队模式一样只做只读渲染，点击后等服务端 room_update 回来再更新。
